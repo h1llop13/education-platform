@@ -2,6 +2,8 @@ package com.education.progress.service;
 
 import com.education.common.exception.BusinessException;
 import com.education.courses.repository.CourseRepository;
+import com.education.courses.repository.CourseEnrollmentRepository;
+import com.education.courses.entity.CourseEnrollment;
 import com.education.courses.repository.LessonRepository;
 import com.education.courses.service.CourseAccessService;
 import com.education.courses.entity.Course;
@@ -22,8 +24,10 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.List;
 import java.util.Optional;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
@@ -34,6 +38,7 @@ class ProgressServiceTest {
     @Mock private LessonProgressRepository lessonProgressRepository;
     @Mock private LessonRepository lessonRepository;
     @Mock private CourseRepository courseRepository;
+    @Mock private CourseEnrollmentRepository courseEnrollmentRepository;
     @Mock private TaskRepository taskRepository;
     @Mock private TaskAttemptRepository taskAttemptRepository;
     @Mock private UserRepository userRepository;
@@ -65,5 +70,48 @@ class ProgressServiceTest {
                 .hasMessageContaining("необходимо выполнить хотя бы одно задание");
 
         verify(lessonProgressRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Мой прогресс содержит только завершённые уроки текущего студента")
+    void getMyProgress_ShouldReturnCompletedLessonIds() {
+        Lesson completedLesson = Lesson.builder().id(100L).build();
+        LessonProgress completedProgress = LessonProgress.builder()
+                .lesson(completedLesson)
+                .user(student)
+                .isCompleted(true)
+                .build();
+        when(lessonProgressRepository.findByUserIdAndIsCompletedTrue(2L))
+                .thenReturn(List.of(completedProgress));
+
+        var response = progressService.getMyProgress(studentDetails);
+
+        assertThat(response.completedLessonIds()).containsExactly(100L);
+    }
+
+    @Test
+    void courseProgress_OnlyCountsPublishedLessonsAndIncludesEnrolledStudents() {
+        User teacher = User.builder().id(1L).role(Role.TEACHER).build();
+        User newcomer = User.builder().id(3L).role(Role.STUDENT).build();
+        Course course = Course.builder().id(10L).author(teacher).build();
+        Lesson published = Lesson.builder().id(100L).course(course).isPublished(true).build();
+        Lesson hidden = Lesson.builder().id(101L).course(course).isPublished(false).build();
+        when(courseRepository.findById(10L)).thenReturn(Optional.of(course));
+        when(lessonRepository.countByCourseIdAndIsPublishedTrue(10L)).thenReturn(1L);
+        when(lessonProgressRepository.findByLesson_Course_Id(10L)).thenReturn(List.of(
+                LessonProgress.builder().user(student).lesson(published).isCompleted(true).build(),
+                LessonProgress.builder().user(student).lesson(hidden).isCompleted(true).build()));
+        when(courseEnrollmentRepository.findByCourseId(10L)).thenReturn(List.of(
+                CourseEnrollment.builder().course(course).user(newcomer).build()));
+
+        var result = progressService.getCourseStudentsProgress(10L, new CustomUserDetails(teacher));
+        assertThat(result).hasSize(2);
+        assertThat(result).filteredOn(item -> item.userId().equals(2L))
+                .singleElement().satisfies(item -> {
+                    assertThat(item.completedLessonsCount()).isEqualTo(1);
+                    assertThat(item.progressPercentage()).isEqualTo(100.0);
+                });
+        assertThat(result).filteredOn(item -> item.userId().equals(3L))
+                .singleElement().satisfies(item -> assertThat(item.progressPercentage()).isZero());
     }
 }

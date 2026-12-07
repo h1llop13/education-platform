@@ -51,9 +51,13 @@ public class InvitationService {
             }
         });
 
-        if (invitationRepository.existsByCourseIdAndEmailAndStatus(courseId, normalizedEmail, InvitationStatus.PENDING)) {
+        LocalDateTime now = LocalDateTime.now();
+        if (invitationRepository.existsByCourseIdAndEmailAndStatusAndExpiresAtAfter(courseId, normalizedEmail, InvitationStatus.PENDING, now)) {
             throw new BusinessException("INVITATION_EXISTS", "Приглашение уже отправлено");
         }
+        invitationRepository.findByCourseIdAndEmailAndStatusAndExpiresAtLessThanEqual(
+                courseId, normalizedEmail, InvitationStatus.PENDING, now)
+                .forEach(expired -> expired.setStatus(InvitationStatus.EXPIRED));
 
         String token = UUID.randomUUID().toString();
         LocalDateTime expiresAt = LocalDateTime.now().plusDays(7);
@@ -75,11 +79,12 @@ public class InvitationService {
                 invitation.getEmail(),
                 invitation.getStatus(),
                 invitation.getExpiresAt(),
-                invitation.getCreatedAt()
+                invitation.getCreatedAt(),
+                invitation.getToken()
         );
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = BusinessException.class)
     public void acceptInvitation(String token, CustomUserDetails userDetails) {
         CourseInvitation invitation = invitationRepository.findByToken(token)
                 .orElseThrow(() -> new BusinessException("INVITATION_NOT_FOUND", "Приглашение не найдено"));
@@ -122,7 +127,9 @@ public class InvitationService {
                         inv.getEmail(),
                         inv.getStatus(),
                         inv.getExpiresAt(),
-                        inv.getCreatedAt()
+                        inv.getCreatedAt(),
+                        inv.getStatus() == InvitationStatus.PENDING && inv.getExpiresAt().isAfter(LocalDateTime.now())
+                                ? inv.getToken() : null
                 ))
                 .toList();
     }

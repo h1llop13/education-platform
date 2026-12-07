@@ -55,10 +55,11 @@ public class SecurityConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration config = new CorsConfiguration();
 
-        config.setAllowedOrigins(List.of(
+        config.setAllowedOriginPatterns(List.of(
                 "http://localhost:5173",
                 "http://127.0.0.1:5173",
-                "https://nasty-hobgoblin-7v4gxqq9w7p26g6-5173.app.github.dev"
+                "https://nasty-hobgoblin-7v4gxqq9w7p26g6-5173.app.github.dev",
+                "https://*.ngrok-free.dev"
         ));
 
         config.setAllowedMethods(List.of(
@@ -86,6 +87,7 @@ public class SecurityConfig {
                         // ИСПРАВЛЕНО: /** вместо /
                         .requestMatchers("/api/v1/auth/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/courses").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/courses/{id}").permitAll()
                         // Добавляем /error для корректной обработки ошибок
                         .requestMatchers("/error").permitAll()
                         .anyRequest().authenticated()

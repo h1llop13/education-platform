@@ -6,6 +6,7 @@ import com.education.courses.service.InvitationService;
 import com.education.users.security.CustomUserDetails;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -56,6 +57,13 @@ public class CourseController {
         return ResponseEntity.ok(courseService.publishCourse(id, userDetails));
     }
 
+    @PostMapping("/{id}/archive")
+    public ResponseEntity<CourseResponse> archiveCourse(
+            @PathVariable Long id,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(courseService.archiveCourse(id, userDetails));
+    }
+
     @PostMapping("/{id}/copy")
     public ResponseEntity<CourseResponse> copyCourse(
             @PathVariable Long id,
@@ -68,13 +76,15 @@ public class CourseController {
             @PathVariable Long id,
             @Valid @RequestBody InvitationRequest request,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        return new ResponseEntity<>(invitationService.createInvitation(id, request, userDetails), HttpStatus.CREATED);
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+                .body(invitationService.createInvitation(id, request, userDetails));
     }
 
     @GetMapping("/{id}/invitations")
     public ResponseEntity<List<InvitationResponse>> getInvitations(
             @PathVariable Long id,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        return ResponseEntity.ok(invitationService.getCourseInvitations(id, userDetails));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(invitationService.getCourseInvitations(id, userDetails));
     }
 }

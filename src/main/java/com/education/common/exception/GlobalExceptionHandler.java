@@ -78,7 +78,16 @@ public class GlobalExceptionHandler {
         if (Set.of("ACCESS_DENIED", "FORBIDDEN").contains(errorCode)) {
             return HttpStatus.FORBIDDEN;
         }
-        if (Set.of("EMAIL_ALREADY_EXISTS", "ALREADY_ENROLLED", "INVITATION_EXISTS").contains(errorCode)) {
+        if (Set.of(
+                "EMAIL_ALREADY_EXISTS",
+                "ALREADY_ENROLLED",
+                "INVITATION_EXISTS",
+                "LESSON_HAS_HISTORY",
+                "TASK_HAS_HISTORY",
+                "COMPETENCY_CODE_ALREADY_EXISTS",
+                "COMPETENCY_ALREADY_ASSIGNED",
+                "COMPETENCY_IN_USE"
+        ).contains(errorCode)) {
             return HttpStatus.CONFLICT;
         }
         return HttpStatus.BAD_REQUEST;

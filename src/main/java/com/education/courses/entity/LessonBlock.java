@@ -10,9 +10,9 @@ import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.UpdateTimestamp;
 import org.hibernate.type.SqlTypes;
-import tools.jackson.databind.JsonNode; // <-- ИСПРАВЛЕНО: Jackson 3.x
 
 import java.time.LocalDateTime;
+import java.util.Map;
 
 @Entity
 @Table(name = "lesson_blocks")
@@ -32,12 +32,13 @@ public class LessonBlock {
     private Lesson lesson;
 
     @Enumerated(EnumType.STRING)
+    @JdbcTypeCode(SqlTypes.NAMED_ENUM)
     @Column(name = "block_type", nullable = false, columnDefinition = "block_type_enum")
     private BlockType blockType;
 
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "content", nullable = false, columnDefinition = "jsonb")
-    private JsonNode content;
+    private Map<String, Object> content;
 
     @Column(name = "order_index", nullable = false)
     private Integer orderIndex;

@@ -6,6 +6,7 @@ import com.education.courses.entity.CourseStatus;
 import com.education.courses.repository.CourseRepository;
 import com.education.courses.service.CourseAccessService;
 import com.education.files.dto.FileUploadResponse;
+import com.education.files.dto.FileContent;
 import com.education.files.entity.StoredFile;
 import com.education.files.repository.StoredFileRepository;
 import com.education.users.entity.Role;
@@ -20,7 +21,10 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Optional;
 
@@ -77,7 +81,7 @@ class FileServiceTest {
                 "file",
                 "test.jpg",
                 "image/jpeg",
-                "test image content".getBytes()
+                new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, 1}
         );
 
         when(userRepository.findById(1L)).thenReturn(Optional.of(teacherUser));
@@ -116,6 +120,40 @@ class FileServiceTest {
     }
 
     @Test
+    void uploadFile_RejectsSpoofedMimeType() {
+        MockMultipartFile file = new MockMultipartFile("file", "fake.png", "image/png", "not an image".getBytes());
+        when(userRepository.findById(1L)).thenReturn(Optional.of(teacherUser));
+        assertThatThrownBy(() -> fileService.uploadFile(file, null, teacherDetails))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("Содержимое файла");
+        verify(storageService, never()).storeFile(any(), anyString());
+    }
+
+    @Test
+    void copiedFileIsRemovedWhenCourseTransactionRollsBack() {
+        Course original = Course.builder().id(10L).author(teacherUser).build();
+        Course copy = Course.builder().id(20L).author(teacherUser).build();
+        StoredFile source = StoredFile.builder().id(30L).course(original).storedFilename("source")
+                .originalFilename("image.png").mimeType("image/png").sizeBytes(10L).uploadedBy(teacherUser).build();
+        when(storedFileRepository.findById(30L)).thenReturn(Optional.of(source));
+        when(storedFileRepository.save(any())).thenAnswer(invocation -> {
+            StoredFile saved = invocation.getArgument(0);
+            saved.setId(40L);
+            return saved;
+        });
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            assertThat(fileService.copyCourseFile(30L, original, copy, teacherUser)).isEqualTo(40L);
+            var name = org.mockito.ArgumentCaptor.forClass(String.class);
+            verify(storageService).copyFile(eq("source"), name.capture());
+            TransactionSynchronizationManager.getSynchronizations().forEach(
+                    sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+            verify(storageService).deleteFile(name.getValue());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
     @DisplayName("Загрузка файла превышающего максимальный размер должна быть отклонена")
     void uploadFile_ExceedingMaxSize_ShouldThrowException() {
         // Создаем файл размером больше лимита (50MB + 1 байт)
@@ -143,7 +181,7 @@ class FileServiceTest {
                 "file",
                 "test.jpg",
                 "image/jpeg",
-                "test content".getBytes()
+                new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, 1}
         );
 
         User otherTeacher = User.builder()
@@ -178,7 +216,7 @@ class FileServiceTest {
                 "file",
                 "test.jpg",
                 "image/jpeg",
-                "test content".getBytes()
+                new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, 1}
         );
 
         Course course = Course.builder()
@@ -201,5 +239,28 @@ class FileServiceTest {
 
         assertThat(response).isNotNull();
         verify(storageService, times(1)).storeFile(eq(file), anyString());
+    }
+
+    @Test
+    @DisplayName("Файл для показа в уроке сохраняет исходный MIME-тип")
+    void getFileForContent_WithOwner_ShouldReturnResourceMetadata() {
+        StoredFile storedFile = StoredFile.builder()
+                .id(100L)
+                .originalFilename("lesson-image.png")
+                .storedFilename("uuid.png")
+                .mimeType("image/png")
+                .sizeBytes(10L)
+                .uploadedBy(teacherUser)
+                .build();
+        ByteArrayResource resource = new ByteArrayResource("content".getBytes());
+
+        when(storedFileRepository.findById(100L)).thenReturn(Optional.of(storedFile));
+        when(storageService.loadFileAsResource("uuid.png")).thenReturn(resource);
+
+        FileContent result = fileService.getFileForContent(100L, teacherDetails);
+
+        assertThat(result.resource()).isSameAs(resource);
+        assertThat(result.originalFilename()).isEqualTo("lesson-image.png");
+        assertThat(result.mimeType()).isEqualTo("image/png");
     }
 }

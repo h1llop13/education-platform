@@ -4,14 +4,17 @@ import com.education.common.exception.BusinessException;
 import com.education.courses.entity.Course;
 import com.education.courses.entity.Lesson;
 import com.education.courses.repository.CourseRepository;
+import com.education.courses.repository.CourseEnrollmentRepository;
 import com.education.courses.repository.LessonRepository;
 import com.education.courses.service.CourseAccessService;
 import com.education.progress.dto.StudentProgressDto;
+import com.education.progress.dto.MyProgressResponse;
 import com.education.progress.entity.LessonProgress;
 import com.education.progress.repository.LessonProgressRepository;
 import com.education.tasks.repository.TaskAttemptRepository;
 import com.education.tasks.repository.TaskRepository;
 import com.education.users.entity.User;
+import com.education.users.entity.Role;
 import com.education.users.repository.UserRepository;
 import com.education.users.security.CustomUserDetails;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.stream.Collectors;
 
 @Service
@@ -30,6 +34,7 @@ public class ProgressService {
     private final LessonProgressRepository lessonProgressRepository;
     private final LessonRepository lessonRepository;
     private final CourseRepository courseRepository;
+    private final CourseEnrollmentRepository courseEnrollmentRepository;
     private final TaskRepository taskRepository;
     private final TaskAttemptRepository taskAttemptRepository;
     private final UserRepository userRepository;
@@ -88,11 +93,22 @@ public class ProgressService {
 
         Map<Long, List<LessonProgress>> userProgressMap = allProgress.stream()
                 .collect(Collectors.groupingBy(lp -> lp.getUser().getId()));
+        Map<Long, User> students = new LinkedHashMap<>();
+        courseEnrollmentRepository.findByCourseId(courseId).forEach(enrollment -> {
+            User user = enrollment.getUser();
+            if (user.getRole() == Role.STUDENT) students.put(user.getId(), user);
+        });
+        allProgress.forEach(progress -> {
+            User user = progress.getUser();
+            if (user.getRole() == Role.STUDENT) students.put(user.getId(), user);
+        });
 
-        return userProgressMap.entrySet().stream().map(entry -> {
-            List<LessonProgress> userLessons = entry.getValue();
-            User user = userLessons.get(0).getUser();
-            long completedCount = userLessons.stream().filter(LessonProgress::getIsCompleted).count();
+        return students.values().stream().map(user -> {
+            List<LessonProgress> userLessons = userProgressMap.getOrDefault(user.getId(), List.of());
+            long completedCount = userLessons.stream()
+                    .filter(progress -> Boolean.TRUE.equals(progress.getIsCompleted()))
+                    .filter(progress -> Boolean.TRUE.equals(progress.getLesson().getIsPublished()))
+                    .count();
 
             double percentage = totalPublishedLessons > 0
                     ? (completedCount * 100.0) / totalPublishedLessons
@@ -107,5 +123,14 @@ public class ProgressService {
                     Math.round(percentage * 100.0) / 100.0
             );
         }).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public MyProgressResponse getMyProgress(CustomUserDetails userDetails) {
+        List<Long> completedLessonIds = lessonProgressRepository.findByUserIdAndIsCompletedTrue(userDetails.getId())
+                .stream()
+                .map(progress -> progress.getLesson().getId())
+                .toList();
+        return new MyProgressResponse(completedLessonIds);
     }
 }

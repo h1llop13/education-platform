@@ -5,9 +5,9 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
-import tools.jackson.databind.JsonNode; // <-- ИСПРАВЛЕНО
 
 import java.time.LocalDateTime;
+import java.util.Map;
 
 @Data
 @Builder
@@ -18,7 +18,7 @@ public class LessonBlockResponse {
     private Long id;
     private Long lessonId;
     private BlockType blockType;
-    private JsonNode content;
+    private Map<String, Object> content;
     private Integer orderIndex;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

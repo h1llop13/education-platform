@@ -8,4 +8,6 @@ import java.util.Optional;
 public interface LessonProgressRepository extends JpaRepository<LessonProgress, Long> {
     Optional<LessonProgress> findByLessonIdAndUserId(Long lessonId, Long userId);
     List<LessonProgress> findByLesson_Course_Id(Long courseId);
+    List<LessonProgress> findByUserIdAndIsCompletedTrue(Long userId);
+    boolean existsByLessonId(Long lessonId);
 }

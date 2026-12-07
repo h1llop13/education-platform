@@ -7,7 +7,8 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
-import tools.jackson.databind.JsonNode; // <-- ИСПРАВЛЕНО
+
+import java.util.Map;
 
 @Data
 @Builder
@@ -19,7 +20,7 @@ public class LessonBlockCreateRequest {
     private BlockType blockType;
 
     @NotNull(message = "Содержимое блока обязательно")
-    private JsonNode content;
+    private Map<String, Object> content;
 
     @NotNull(message = "Порядковый номер обязателен")
     @Positive(message = "Порядковый номер должен быть положительным")

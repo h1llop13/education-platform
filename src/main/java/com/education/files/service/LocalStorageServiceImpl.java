@@ -63,6 +63,20 @@ public class LocalStorageServiceImpl implements StorageService {
     }
 
     @Override
+    public void copyFile(String sourceFilename, String targetFilename) {
+        try {
+            Path source = fileStorageLocation.resolve(sourceFilename).normalize();
+            Path target = fileStorageLocation.resolve(targetFilename).normalize();
+            if (!source.startsWith(fileStorageLocation) || !target.startsWith(fileStorageLocation)) {
+                throw new BusinessException("SECURITY_ERROR", "Небезопасное имя файла");
+            }
+            Files.copy(source, target);
+        } catch (IOException ex) {
+            throw new BusinessException("STORAGE_ERROR", "Не удалось скопировать файл");
+        }
+    }
+
+    @Override
     public void deleteFile(String storedFileName) {
         try {
             Path filePath = this.fileStorageLocation.resolve(storedFileName).normalize();

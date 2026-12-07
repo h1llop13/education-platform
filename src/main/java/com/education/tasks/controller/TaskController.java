@@ -11,6 +11,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/api/v1")
 @RequiredArgsConstructor
@@ -24,6 +26,13 @@ public class TaskController {
             @Valid @RequestBody TaskCreateRequest request,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
         return taskService.createTask(lessonId, request, userDetails);
+    }
+
+    @GetMapping("/lessons/{lessonId}/tasks")
+    public List<TaskResponse> getLessonTasks(
+            @PathVariable Long lessonId,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return taskService.getLessonTasks(lessonId, userDetails);
     }
 
     @PostMapping("/tasks/{taskId}/attempts")

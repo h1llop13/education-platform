@@ -8,6 +8,15 @@ import com.education.courses.entity.Course;
 import com.education.courses.entity.CourseStatus;
 import com.education.courses.entity.CourseVisibility;
 import com.education.courses.repository.CourseRepository;
+import com.education.courses.repository.LessonRepository;
+import com.education.courses.repository.LessonBlockRepository;
+import com.education.courses.entity.Lesson;
+import com.education.courses.entity.LessonBlock;
+import com.education.courses.entity.BlockType;
+import com.education.tasks.entity.Task;
+import com.education.tasks.entity.TaskType;
+import com.education.tasks.repository.TaskRepository;
+import com.education.files.service.FileService;
 import com.education.users.entity.Role;
 import com.education.users.entity.User;
 import com.education.users.repository.UserRepository;
@@ -22,6 +31,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -40,6 +51,10 @@ class CourseServiceTest {
 
     @Mock
     private CourseAccessService courseAccessService;
+    @Mock private LessonRepository lessonRepository;
+    @Mock private LessonBlockRepository lessonBlockRepository;
+    @Mock private TaskRepository taskRepository;
+    @Mock private FileService fileService;
 
     @InjectMocks
     private CourseService courseService;
@@ -228,6 +243,27 @@ class CourseServiceTest {
     }
 
     @Test
+    @DisplayName("Архивирование курса автором должно сохранять историю курса")
+    void archiveCourse_ByAuthor_ShouldSetArchivedStatus() {
+        Course course = Course.builder()
+                .id(100L)
+                .title("Test Course")
+                .author(teacherUser)
+                .status(CourseStatus.PUBLISHED)
+                .build();
+
+        when(courseRepository.findById(100L)).thenReturn(Optional.of(course));
+        when(courseRepository.save(course)).thenReturn(course);
+
+        CourseResponse response = courseService.archiveCourse(100L, teacherDetails);
+
+        assertThat(response.status()).isEqualTo(CourseStatus.ARCHIVED);
+        assertThat(course.getStatus()).isEqualTo(CourseStatus.ARCHIVED);
+        verify(courseAccessService).checkEditAccess(100L, teacherDetails);
+        verify(courseRepository).save(course);
+    }
+
+    @Test
     @DisplayName("Копирование курса должно создать независимую копию с новым автором")
     void copyCourse_ShouldCreateIndependentCopy() {
         Course original = Course.builder()
@@ -264,5 +300,50 @@ class CourseServiceTest {
         // Проверяем, что оригинал не был изменен
         assertThat(original.getStatus()).isEqualTo(CourseStatus.PUBLISHED);
         assertThat(original.getAuthor().getId()).isEqualTo(1L);
+    }
+
+    @Test
+    void copyCourse_StudentIsForbidden() {
+        assertThatThrownBy(() -> courseService.copyCourse(100L, studentDetails))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("Только преподаватели");
+        verify(courseRepository, never()).save(any());
+    }
+
+    @Test
+    void copyCourse_CopiesLessonsBlocksTasksAndRemapsFiles() {
+        Course original = Course.builder().id(100L).title("Курс").author(teacherUser).build();
+        Lesson sourceLesson = Lesson.builder().id(10L).course(original).title("Урок")
+                .orderIndex(1).isPublished(true).build();
+        LessonBlock sourceBlock = LessonBlock.builder().id(20L).lesson(sourceLesson).blockType(BlockType.TEST)
+                .orderIndex(1).content(Map.of("url", "/api/v1/files/30/download", "nested", List.of("x"))).build();
+        Task sourceTask = Task.builder().lesson(sourceLesson).lessonBlock(sourceBlock)
+                .taskType(TaskType.SHORT_TEXT).conditionText("Вопрос").correctAnswer("ответ").options(List.of()).build();
+        when(courseRepository.findById(100L)).thenReturn(Optional.of(original));
+        when(courseAccessService.hasAccess(original, teacherDetails)).thenReturn(true);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(teacherUser));
+        when(courseRepository.save(any(Course.class))).thenAnswer(inv -> {
+            Course copy = inv.getArgument(0); copy.setId(200L); return copy;
+        });
+        when(lessonRepository.findByCourseIdOrderByOrderIndexAsc(100L)).thenReturn(List.of(sourceLesson));
+        when(lessonRepository.save(any(Lesson.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(lessonBlockRepository.findByLessonIdOrderByOrderIndexAsc(10L)).thenReturn(List.of(sourceBlock));
+        when(lessonBlockRepository.save(any(LessonBlock.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(taskRepository.findByLessonBlockId(20L)).thenReturn(Optional.of(sourceTask));
+        when(fileService.copyCourseFile(eq(30L), eq(original), any(Course.class), eq(teacherUser))).thenReturn(40L);
+
+        courseService.copyCourse(100L, teacherDetails);
+
+        var lessonCaptor = org.mockito.ArgumentCaptor.forClass(Lesson.class);
+        var blockCaptor = org.mockito.ArgumentCaptor.forClass(LessonBlock.class);
+        var taskCaptor = org.mockito.ArgumentCaptor.forClass(Task.class);
+        verify(lessonRepository).save(lessonCaptor.capture());
+        verify(lessonBlockRepository).save(blockCaptor.capture());
+        verify(taskRepository).save(taskCaptor.capture());
+        assertThat(lessonCaptor.getValue().getCourse().getId()).isEqualTo(200L);
+        assertThat(blockCaptor.getValue().getLesson()).isSameAs(lessonCaptor.getValue());
+        assertThat(blockCaptor.getValue().getContent()).containsEntry("url", "/api/v1/files/40/download");
+        assertThat(blockCaptor.getValue().getContent()).isNotSameAs(sourceBlock.getContent());
+        assertThat(taskCaptor.getValue().getLessonBlock()).isSameAs(blockCaptor.getValue());
+        assertThat(taskCaptor.getValue().getCorrectAnswer()).isEqualTo("ответ");
     }
 }

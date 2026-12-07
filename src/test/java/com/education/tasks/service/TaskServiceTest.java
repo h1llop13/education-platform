@@ -3,6 +3,9 @@ package com.education.tasks.service;
 import com.education.common.exception.BusinessException;
 import com.education.courses.entity.Course;
 import com.education.courses.entity.Lesson;
+import com.education.courses.entity.LessonBlock;
+import com.education.courses.entity.BlockType;
+import com.education.courses.repository.LessonBlockRepository;
 import com.education.courses.repository.LessonRepository;
 import com.education.courses.service.CourseAccessService;
 import com.education.tasks.dto.TaskAttemptRequest;
@@ -24,6 +27,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -38,6 +42,7 @@ class TaskServiceTest {
     @Mock private TaskRepository taskRepository;
     @Mock private TaskAttemptRepository taskAttemptRepository;
     @Mock private LessonRepository lessonRepository;
+    @Mock private LessonBlockRepository lessonBlockRepository;
     @Mock private UserRepository userRepository;
     @Mock private CourseAccessService courseAccessService;
 
@@ -63,7 +68,7 @@ class TaskServiceTest {
     @Test
     @DisplayName("Студент не может создать задание")
     void createTask_ByStudent_ShouldThrowForbidden() {
-        TaskCreateRequest request = new TaskCreateRequest(TaskType.SHORT_TEXT, "Condition", "Answer");
+        TaskCreateRequest request = new TaskCreateRequest(1L, TaskType.SHORT_TEXT, "Condition", "Answer", null);
 
         assertThatThrownBy(() -> taskService.createTask(100L, request, studentDetails))
                 .isInstanceOf(BusinessException.class)
@@ -89,5 +94,69 @@ class TaskServiceTest {
 
         assertThat(response.status()).isEqualTo(AttemptStatus.CORRECT);
         verify(taskAttemptRepository, times(1)).save(any());
+    }
+
+    @Test
+    @DisplayName("Тест с одним выбором сохраняет варианты, но не возвращает правильный ответ")
+    void createTask_SingleChoice_ShouldSaveOptionsWithoutCorrectAnswerInResponse() {
+        LessonBlock testBlock = LessonBlock.builder()
+                .id(200L)
+                .lesson(lesson)
+                .blockType(BlockType.TEST)
+                .build();
+        TaskCreateRequest request = new TaskCreateRequest(
+                200L,
+                TaskType.SINGLE_CHOICE_TEST,
+                "Какой язык работает в JVM?",
+                "Java",
+                List.of("Java", "Python", "Go")
+        );
+
+        when(lessonRepository.findById(100L)).thenReturn(Optional.of(lesson));
+        when(lessonBlockRepository.findById(200L)).thenReturn(Optional.of(testBlock));
+        when(taskRepository.save(any(Task.class))).thenAnswer(invocation -> {
+            Task task = invocation.getArgument(0);
+            task.setId(1L);
+            return task;
+        });
+
+        var response = taskService.createTask(100L, request, teacherDetails);
+
+        assertThat(response.lessonBlockId()).isEqualTo(200L);
+        assertThat(response.options()).containsExactly("Java", "Python", "Go");
+    }
+
+    @Test
+    @DisplayName("Правильный ответ теста должен быть среди вариантов")
+    void createTask_SingleChoiceWithMissingCorrectOption_ShouldThrowException() {
+        LessonBlock testBlock = LessonBlock.builder()
+                .id(200L)
+                .lesson(lesson)
+                .blockType(BlockType.TEST)
+                .build();
+        TaskCreateRequest request = new TaskCreateRequest(
+                200L,
+                TaskType.SINGLE_CHOICE_TEST,
+                "Вопрос",
+                "Java",
+                List.of("Python", "Go")
+        );
+
+        when(lessonRepository.findById(100L)).thenReturn(Optional.of(lesson));
+        when(lessonBlockRepository.findById(200L)).thenReturn(Optional.of(testBlock));
+
+        assertThatThrownBy(() -> taskService.createTask(100L, request, teacherDetails))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("Правильный ответ должен совпадать");
+    }
+
+    @Test
+    @DisplayName("Преподаватель не может отправить попытку вместо студента")
+    void submitAttempt_ByTeacher_ShouldThrowForbidden() {
+        assertThatThrownBy(() -> taskService.submitAttempt(1L, new TaskAttemptRequest("Ответ"), teacherDetails))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("Только студенты могут отправлять ответы");
+
+        verifyNoInteractions(taskRepository, taskAttemptRepository);
     }
 }

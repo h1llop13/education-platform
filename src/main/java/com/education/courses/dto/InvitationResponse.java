@@ -9,6 +9,7 @@ public record InvitationResponse(
         String email,
         InvitationStatus status,
         LocalDateTime expiresAt,
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+        String token
 ) {
 }

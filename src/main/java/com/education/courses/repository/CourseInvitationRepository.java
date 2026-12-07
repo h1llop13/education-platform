@@ -7,6 +7,7 @@ import org.springframework.stereotype.Repository;
 
 import java.util.List;
 import java.util.Optional;
+import java.time.LocalDateTime;
 
 @Repository
 public interface CourseInvitationRepository extends JpaRepository<CourseInvitation, Long> {
@@ -14,6 +15,10 @@ public interface CourseInvitationRepository extends JpaRepository<CourseInvitati
     Optional<CourseInvitation> findByToken(String token);
 
     boolean existsByCourseIdAndEmailAndStatus(Long courseId, String email, InvitationStatus status);
+    List<CourseInvitation> findByCourseIdAndEmailAndStatusAndExpiresAtLessThanEqual(
+            Long courseId, String email, InvitationStatus status, LocalDateTime expiresAt);
+    boolean existsByCourseIdAndEmailAndStatusAndExpiresAtAfter(
+            Long courseId, String email, InvitationStatus status, LocalDateTime expiresAt);
 
     // ДОБАВЛЕНО: этот метод искал компилятор
     Optional<CourseInvitation> findByCourseIdAndEmailAndStatus(Long courseId, String email, InvitationStatus status);
