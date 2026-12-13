@@ -11,6 +11,8 @@ import com.education.courses.entity.LessonBlock;
 import com.education.courses.repository.LessonBlockRepository;
 import com.education.courses.repository.LessonRepository;
 import com.education.tasks.repository.TaskRepository;
+import com.education.tasks.service.TaskService;
+import com.education.tasks.dto.TaskDefinitionRequest;
 import com.education.tasks.repository.TaskAttemptRepository;
 import com.education.users.security.CustomUserDetails;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +30,9 @@ public class LessonBlockService {
     private final LessonRepository lessonRepository;
     private final TaskRepository taskRepository;
     private final TaskAttemptRepository taskAttemptRepository;
+    private final TaskService taskService;
+    private final CourseAccessService courseAccessService;
+    private final BlockContentValidator contentValidator;
 
     @Transactional
     public LessonBlockResponse addBlock(Long lessonId, LessonBlockCreateRequest request, CustomUserDetails userDetails) {
@@ -36,16 +41,23 @@ public class LessonBlockService {
 
         checkCourseOwnership(lesson.getCourse(), userDetails);
 
+        validateTaskPayload(request.getBlockType(), request.getTask());
+        if (request.getBlockType() == BlockType.TEST && request.getTask() == null) {
+            throw new BusinessException("INVALID_TASK", "Настройте вопрос и правильный ответ задания");
+        }
         List<LessonBlock> blocks = new ArrayList<>(lessonBlockRepository.findByLessonIdOrderByOrderIndexAsc(lessonId));
         LessonBlock block = LessonBlock.builder()
                 .lesson(lesson)
                 .blockType(request.getBlockType())
-                .content(request.getContent())
+                .content(contentValidator.validate(request.getBlockType(), request.getContent(), lesson.getCourse().getId()))
                 .orderIndex(0)
                 .build();
 
         blocks.add(normalizePosition(request.getOrderIndex(), blocks.size() + 1) - 1, block);
         resequence(blocks);
+        if (request.getTask() != null) {
+            taskService.saveBlockTask(block, request.getTask());
+        }
 
         return mapToResponse(block);
     }
@@ -57,6 +69,7 @@ public class LessonBlockService {
 
         checkCourseOwnership(block.getLesson().getCourse(), userDetails);
 
+        validateTaskPayload(request.getBlockType(), request.getTask());
         List<LessonBlock> blocks = new ArrayList<>(
                 lessonBlockRepository.findByLessonIdOrderByOrderIndexAsc(block.getLesson().getId())
         );
@@ -68,7 +81,19 @@ public class LessonBlockService {
         }
 
         block.setBlockType(request.getBlockType());
-        block.setContent(request.getContent());
+        block.setContent(contentValidator.validate(request.getBlockType(), request.getContent(), block.getLesson().getCourse().getId()));
+        if (request.getBlockType() == BlockType.TEST) {
+            if (request.getTask() != null) {
+                taskService.saveBlockTask(block, request.getTask());
+            } else {
+                // Reordering a test must preserve its definition and must not require the private answer.
+                var existing = taskRepository.findByLessonBlockId(blockId);
+                if (existing.isEmpty()) {
+                    throw new BusinessException("INVALID_TASK", "Настройте вопрос и правильный ответ задания");
+                }
+                block.setContent(taskService.publicContent(existing.get()));
+            }
+        }
         blocks.add(normalizePosition(request.getOrderIndex(), blocks.size() + 1) - 1, block);
         resequence(blocks);
 
@@ -84,20 +109,27 @@ public class LessonBlockService {
 
         checkNoAttempts(blockId);
         lessonBlockRepository.delete(block);
+        lessonBlockRepository.flush();
+        List<LessonBlock> remaining = new ArrayList<>(lessonBlockRepository.findByLessonIdOrderByOrderIndexAsc(block.getLesson().getId()));
+        remaining.removeIf(item -> item.getId().equals(blockId));
+        resequence(remaining);
     }
 
     private void checkNoAttempts(Long blockId) {
+        // Submission and definition changes use the same task-row lock.
+        taskRepository.findForUpdateByLessonBlockId(blockId);
         if (taskAttemptRepository.existsByTask_LessonBlock_Id(blockId)) {
             throw new BusinessException("TASK_HAS_HISTORY", "Нельзя удалить задание с сохранёнными попытками");
         }
     }
 
     private void checkCourseOwnership(Course course, CustomUserDetails userDetails) {
-        boolean isAuthor = course.getAuthor().getId().equals(userDetails.getId());
-        boolean isAdmin = "ADMIN".equals(userDetails.getRole());
+        courseAccessService.checkEditAccess(course.getId(), userDetails);
+    }
 
-        if (!isAuthor && !isAdmin) {
-            throw new BusinessException("FORBIDDEN", "У вас нет прав на изменение этого курса");
+    private void validateTaskPayload(BlockType type, TaskDefinitionRequest task) {
+        if (type != BlockType.TEST && task != null) {
+            throw new BusinessException("INVALID_TASK_BLOCK", "Задание можно сохранить только в тестовом блоке");
         }
     }
 

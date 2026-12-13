@@ -1,6 +1,7 @@
 package com.education.tasks.entity;
 
 import com.education.courses.entity.Lesson;
+import com.education.tasks.practice.Practice;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -37,7 +38,11 @@ public class Task {
     @Column(name = "condition_text", columnDefinition = "TEXT", nullable = false)
     private String conditionText;
 
-    @Column(name = "correct_answer", nullable = false)
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private Practice practice;
+
+    @Column(name = "correct_answer")
     private String correctAnswer;
 
     @JdbcTypeCode(SqlTypes.JSON)

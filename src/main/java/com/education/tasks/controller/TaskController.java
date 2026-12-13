@@ -4,11 +4,14 @@ import com.education.tasks.dto.TaskAttemptRequest;
 import com.education.tasks.dto.TaskAttemptResponse;
 import com.education.tasks.dto.TaskCreateRequest;
 import com.education.tasks.dto.TaskResponse;
+import com.education.tasks.dto.TaskEditorResponse;
 import com.education.tasks.service.TaskService;
 import com.education.users.security.CustomUserDetails;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -19,6 +22,14 @@ import java.util.List;
 public class TaskController {
 
     private final TaskService taskService;
+
+    @GetMapping("/lessons/blocks/{blockId}/task-editor")
+    public ResponseEntity<TaskEditorResponse> getTaskForEditor(
+            @PathVariable Long blockId,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(taskService.getTaskForEditor(blockId, userDetails));
+    }
 
     @PostMapping("/lessons/{lessonId}/tasks")
     public TaskResponse createTask(

@@ -195,6 +195,91 @@ class CourseFixesIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$[0].token").doesNotExist());
     }
 
+    @Autowired private LessonBlockService blockService;
+    @Autowired private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+    @Test
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    void failedTaskSaveRollsBackBlockAndItsReordering() {
+        var tx = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        String email = "atomic-" + java.util.UUID.randomUUID() + "@example.com";
+        Long[] ids = tx.execute(status -> {
+            User author = user(email, Role.TEACHER);
+            Course course = course(author, CourseVisibility.PUBLIC, CourseStatus.DRAFT);
+            Lesson lesson = lessons.save(Lesson.builder().course(course).title("Урок").orderIndex(1).build());
+            blocks.save(LessonBlock.builder().lesson(lesson).blockType(BlockType.TEXT)
+                    .orderIndex(1).content(Map.of("text", "Исходный блок")).build());
+            return new Long[]{author.getId(), course.getId(), lesson.getId()};
+        });
+        try {
+            var principal = new CustomUserDetails(users.findById(ids[0]).orElseThrow());
+            var request = com.education.courses.dto.LessonBlockCreateRequest.builder()
+                    .blockType(BlockType.TEST).content(Map.of()).orderIndex(1)
+                    .task(new com.education.tasks.dto.TaskDefinitionRequest(TaskType.SINGLE_CHOICE_TEST,
+                            "Вопрос", "Нет среди вариантов", List.of("Один", "Два"))).build();
+            assertThatThrownBy(() -> blockService.addBlock(ids[2], request, principal))
+                    .isInstanceOf(BusinessException.class);
+            tx.executeWithoutResult(status -> {
+                var savedBlocks = blocks.findByLessonIdOrderByOrderIndexAsc(ids[2]);
+                assertThat(savedBlocks).hasSize(1);
+                assertThat(savedBlocks.getFirst().getOrderIndex()).isEqualTo(1);
+                assertThat(tasks.countByLessonId(ids[2])).isZero();
+            });
+        } finally {
+            tx.executeWithoutResult(status -> { courses.deleteById(ids[1]); courses.flush(); users.deleteById(ids[0]); });
+        }
+    }
+
+    @Test
+    void lessonInsertionAndReorderingDoNotCollideWithUniqueOrder() {
+        User author = user("lesson-reorder@example.com", Role.TEACHER);
+        Course course = course(author, CourseVisibility.PUBLIC, CourseStatus.DRAFT);
+        var principal = new CustomUserDetails(author);
+        Long first = lessonService.createLesson(course.getId(), com.education.courses.dto.LessonCreateRequest.builder()
+                .title("Первый").orderIndex(1).build(), principal).getId();
+        Long second = lessonService.createLesson(course.getId(), com.education.courses.dto.LessonCreateRequest.builder()
+                .title("Вставлен в начало").orderIndex(1).build(), principal).getId();
+        lessonService.updateLesson(first, com.education.courses.dto.LessonUpdateRequest.builder()
+                .title("Первый").orderIndex(1).build(), principal);
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(lessons.findByCourseIdOrderByOrderIndexAsc(course.getId()))
+                .extracting(Lesson::getId).containsExactly(first, second);
+        lessonService.deleteLesson(first, principal);
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(lessons.findByCourseIdOrderByOrderIndexAsc(course.getId()))
+                .extracting(Lesson::getOrderIndex).containsExactly(1);
+    }
+
+    @Test
+    void methodDefinitionSurvivesReloadAndIndependentCourseCopy() {
+        var author = user("method-owner@example.com", Role.TEACHER);
+        var original = course(author, CourseVisibility.PUBLIC, CourseStatus.DRAFT);
+        var lesson = lessons.save(Lesson.builder().course(original).title("Сумма").orderIndex(1).build());
+        var practice = new com.education.tasks.practice.Practice(
+                com.education.tasks.practice.Practice.Language.JAVA, "static int solve(int a,int b){return 0;}",
+                List.of(new com.education.tasks.practice.Practice.Example(1, 2, 3)),
+                List.of(new com.education.tasks.practice.Practice.Example(2, 2, 4)), true);
+        var principal = new CustomUserDetails(author);
+        var response = blockService.addBlock(lesson.getId(), com.education.courses.dto.LessonBlockCreateRequest.builder()
+                .orderIndex(1).content(Map.of()).blockType(BlockType.TEST)
+                .task(new com.education.tasks.dto.TaskDefinitionRequest(TaskType.METHOD, "Сложите числа",
+                        null, List.of(), practice)).build(), principal);
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(tasks.findByLessonBlockId(response.getId()).orElseThrow().getPractice()).isEqualTo(practice);
+        assertThat(blocks.findById(response.getId()).orElseThrow().getContent()).doesNotContainKeys("hidden", "practice");
+        var copyId = courseService.copyCourse(original.getId(), principal).id();
+        entityManager.flush();
+        entityManager.clear();
+        Long copiedLesson = lessons.findByCourseIdOrderByOrderIndexAsc(copyId).getFirst().getId();
+        var copy = tasks.findByLessonIdOrderByCreatedAtAsc(copiedLesson).getFirst();
+        assertThat(copy.getPractice()).isEqualTo(practice);
+        assertThat(copy.getCorrectAnswer()).isNull();
+        assertThat(copy.getLessonBlock().getId()).isNotEqualTo(response.getId());
+    }
+
     private User user(String email, Role role) {
         return users.save(User.builder().email(email).password("encoded").fullName("Тест").role(role).build());
     }

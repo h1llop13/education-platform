@@ -68,3 +68,8 @@ Thumbs.db
 .env
 .env.local
 docker-compose.override.yml
+# Runtime course data and local backups
+/uploads/
+/backups/
+__pycache__/
+*.pyc

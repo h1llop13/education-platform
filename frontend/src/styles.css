@@ -118,3 +118,76 @@ button { cursor: pointer; }
 .admin-users-page { padding: 40px 0; }.admin-users-table { overflow: hidden; border: 1px solid #e5e8ef; border-radius: 12px; background: #fff; }.admin-user-row { display: grid; grid-template-columns: minmax(180px, 1.35fr) minmax(130px, .8fr) 110px 100px; gap: 18px; align-items: center; padding: 15px 18px; border-top: 1px solid #edf0f4; color: #6d778b; font-size: 11px; }.admin-user-row:first-child { border-top: 0; }.admin-user-head { color: #99a2b2; background: #fafbfc; font-size: 9px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }.admin-user-row strong, .admin-user-row small { display: block; }.admin-user-row strong { color: #374158; font-size: 12px; }.admin-user-row small { margin-top: 4px; color: #919bad; }.admin-user-row select { width: 100%; border: 1px solid #dfe2eb; border-radius: 7px; padding: 8px; color: #374158; background: #fff; font: inherit; outline-color: #7257c8; }.user-status { border: 1px solid; border-radius: 999px; padding: 7px 9px; font: inherit; font-weight: 800; }.user-status.active { border-color: #bde6ce; color: #28774f; background: #effaf3; }.user-status.inactive { border-color: #efd0d3; color: #a44b58; background: #fff4f5; }.user-status:disabled, .admin-user-row select:disabled { opacity: .55; cursor: default; }@media (max-width: 720px) { .admin-users-page { padding: 28px 0; }.admin-user-row { grid-template-columns: 1fr 1fr; gap: 10px; }.admin-user-head { display: none; }.admin-user-row > div { grid-column: 1 / -1; }.admin-user-row > span { color: #919bad; } }
 .invitation-panel { min-height: 310px; }.invitation-form { display: flex; gap: 11px; align-items: end; margin: 23px 0; }.invitation-form label { display: grid; flex: 1; gap: 6px; color: #5d677b; font-size: 10px; font-weight: 800; }.invitation-form input { width: 100%; border: 1px solid #dfe2eb; border-radius: 8px; padding: 11px; color: #293247; outline-color: #7257c8; }.invitation-list { overflow: hidden; border: 1px solid #e5e8ef; border-radius: 10px; }.invitation-row { display: grid; grid-template-columns: minmax(150px, 1fr) 150px 110px; gap: 16px; align-items: center; padding: 13px 15px; border-top: 1px solid #edf0f4; color: #788297; font-size: 11px; }.invitation-row:first-child { border-top: 0; }.invitation-row strong { overflow: hidden; color: #374158; text-overflow: ellipsis; white-space: nowrap; }.invitation-head { color: #9aa3b3; background: #fafbfc; font-size: 9px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }.invitation-status { width: max-content; border-radius: 99px; padding: 5px 8px; font-size: 9px; font-weight: 800; }.invitation-status.pending { color: #8d641d; background: #fff4dc; }.invitation-status.accepted { color: #28774f; background: #eaf8ef; }.invitation-status.expired { color: #8a5360; background: #f6edf0; }@media (max-width: 640px) { .invitation-form { align-items: stretch; flex-direction: column; }.invitation-row { grid-template-columns: 1fr 1fr; gap: 9px; }.invitation-head { display: none; }.invitation-row strong { grid-column: 1 / -1; }.invitation-panel .student-empty { min-height: 210px; } }
 .invitation-link { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }.invitation-link label { display: grid; flex: 1 1 220px; gap: 5px; }.invitation-link input { width: 100%; border: 1px solid #dfe2eb; border-radius: 8px; padding: 9px; color: #374158; }.invitation-link small { flex-basis: 100%; }.invitation-redeem { margin: 20px 0; padding: 20px; border: 1px solid #ddd6f6; border-radius: 12px; background: #f9f7ff; }.invitation-redeem h2 { margin: 0; font-size: 18px; }.invitation-redeem p { color: #5d677b; font-size: 13px; }.invitation-redeem-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.course-form fieldset.editor-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 15px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.editor-fields > label { display: grid; gap: 6px; color: #4e5871; font-size: 11px; font-weight: 800; }
+.editor-fields .publish-choice { display: flex; }
+.editor-fields:disabled { opacity: .7; }
+.draft-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 18px 0; padding: 12px; border-radius: 8px; background: #f3f0fc; color: #635584; font-size: 11px; line-height: 1.6; }
+.draft-status p { width: 100%; margin: 0; }
+.draft-status button { margin-left: auto; border: 0; background: none; color: #6245c8; text-decoration: underline; cursor: pointer; }
+.editor-hint { margin: 0; color: #778095; font-size: 11px; line-height: 1.6; }
+
+.lesson-plain-text, .lesson-rich-text p, .lesson-rich-text blockquote { white-space: pre-wrap; overflow-wrap: anywhere; }
+.lesson-rich-text { line-height: 1.8; }
+.lesson-rich-text h3, .lesson-rich-text h4, .lesson-rich-text h5 { margin: 20px 0 10px; color: #293247; }
+.lesson-rich-text h3 { font-size: 23px; }.lesson-rich-text h4 { font-size: 19px; }.lesson-rich-text h5 { font-size: 16px; }
+.lesson-rich-text ul, .lesson-rich-text ol { padding-left: 24px; }.lesson-rich-text li { margin: 5px 0; }
+.lesson-rich-text blockquote { margin: 16px 0; padding: 8px 16px; border-left: 3px solid #8068d1; background: #f7f5fc; }
+.lesson-rich-text code { padding: 2px 5px; border-radius: 4px; background: #eeebf7; font-size: .9em; }
+.lesson-rich-text pre { overflow: auto; padding: 16px; border-radius: 8px; background: #20283e; color: #f5f3ff; }
+.lesson-rich-text pre code { padding: 0; background: none; white-space: pre; }
+.text-editor-preview { padding: 18px; border: 1px solid #e3e6ee; border-radius: 9px; color: #4e5871; font-size: 14px; }
+.copy-code { margin-left: auto; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+
+.case-intro, .case-editor { min-width: 0; font-size: 13px; color: #293247; }
+.case-intro p, .case-editor p, .practice-guide { font-size: 13px; font-weight: 400; color: #515c74; margin: 6px 0 10px; line-height: 1.5; }
+.case-intro summary, .case-footer button { color: #5e40b6; cursor: pointer; font-size: 12px; font-weight: 700; }
+.case-editor { padding: 14px; border: 1px solid #e0e3ef; border-radius: 10px; background: #fafbfe; }
+.case-heading, .case-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px; }
+.case-heading span { font-size: 11px; font-weight: 700; padding: 4px 8px; border-radius: 6px; background: #ede8fd; color: #553b99; }
+.case-heading .shown { color: #1d694d; background: #e2f5ee; }
+.case-row { display: grid; align-items: center; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.3fr) 30px; margin-top: 6px; }
+.case-columns, .case-footer { font-size: 12px; color: #59637a; }
+.case-columns { font-weight: 700; }
+.course-form .case-row input[type="text"] { min-width: 0; margin: 0; padding: 9px 8px; font-variant-numeric: tabular-nums; }
+.case-remove, .case-footer button { padding: 0; background: none; border: 0; min-height: 30px; }
+.case-remove { color: #68728b; font-size: 21px; border-radius: 6px; }
+.case-remove:hover { background: #fcecec; color: #922b39; }
+.case-footer { margin-top: 6px; }
+.case-footer button:disabled { color: #747d90; cursor: default; }
+.practice .practice-guide { margin: 14px 0 0; }
+.trial-box { display: grid; gap: 12px; margin-top: 12px; padding: 14px; background: #fff; border: 1px solid #e4dff5; border-radius: 10px; }
+.trial-heading, .trial-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.trial-heading { justify-content: space-between; }
+.trial-box small { color: #59637a; font-size: 12px; }
+.trial-controls label { display: flex; gap: 8px; align-items: center; flex: 1 1 110px; font: 14px monospace; }
+.trial-controls input { width: 100%; min-width: 0; padding: 9px; color: #20283e; background: #fafbfe; border: 1px solid #dfe2eb; border-radius: 7px; font: inherit; outline-color: #7257c8; }
+.trial-controls button { flex: 1 0 auto; color: #5838ad; background: #f3efff; border-color: #d7cdf8; font-size: 12px; }
+.trial-output { display: grid; gap: 8px; min-width: 0; border-top: 1px solid #e4dff5; padding-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
+.trial-output code { font-size: 15px; color: #493296; }
+.trial-output pre { margin: 0; padding: 12px; max-height: 200px; overflow: auto; border-radius: 7px; color: #f0efff; background: #151c2d; }
+@media (max-width: 480px) {
+  .case-editor { padding: 10px; }
+  .case-row { gap: 5px; grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.2fr) 26px; }
+  .case-columns { font-size: 11px; }
+}
+.practice { min-width: 0; padding: 22px; background: #faf9ff; border: 1px solid #e4dff5; border-radius: 14px; color: #39415a; font-size: 14px; }
+.practice h3 { white-space: pre-wrap; overflow-wrap: anywhere; margin: 15px 0 8px; line-height: 1.45; }
+.practice-meta, .practice-actions, .practice-examples > div, .solution-box > div { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
+.practice-meta { color: #6047b4; font-size: 12px; }
+.practice-examples { display: grid; gap: 6px; margin-block: 16px; }
+.practice-examples > div { background: white; border: 1px solid #e4dff5; padding: 10px 12px; border-radius: 7px; font-size: 13px; }
+.solution-box { background: #20283e; color: #d7dcf0; border-radius: 10px; overflow: hidden; }
+.solution-box > div { padding: 10px 14px; font-size: 12px; }
+.solution-box button { background: transparent; padding: 0; border: 0; color: #c8baff; font: inherit; }
+.solution-box textarea { box-sizing: border-box; display: block; width: 100%; padding: 15px; background: #151c2d; color: #f0efff; border: 0; font: 14px/1.65 Menlo, monospace; resize: vertical; tab-size: 4; outline-offset: -2px; }
+.practice-actions { justify-content: flex-start; margin: 15px 0; }
+.practice-actions .back-link { margin: 0; }
+.practice-result { padding: 12px; margin-top: 12px; border-radius: 8px; background: #fff0e4; color: #814612; }
+.practice-result.pass { background: #e4f6ed; color: #20694c; }
+.practice-result.examples-only { background: #eeefff; color: #38367b; }
+.practice-result > div { margin-top: 4px; font-size: 14px; }
+.practice pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.practice details { padding: 12px 0; border-bottom: 1px solid #e4dff5; }
+.practice summary { cursor: pointer; }

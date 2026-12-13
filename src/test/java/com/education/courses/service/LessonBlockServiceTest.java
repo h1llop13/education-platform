@@ -46,6 +46,10 @@ class LessonBlockServiceTest {
     private TaskRepository taskRepository;
     @Mock private TaskAttemptRepository taskAttemptRepository;
 
+    @Mock private com.education.tasks.service.TaskService taskService;
+    @Mock private CourseAccessService courseAccessService;
+    @Mock private BlockContentValidator contentValidator;
+
     @InjectMocks
     private LessonBlockService lessonBlockService;
 

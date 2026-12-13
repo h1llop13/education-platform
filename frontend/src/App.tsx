@@ -1,4 +1,10 @@
+import { PracticeFields, PracticePanel } from './PracticePanel'
+import { templates, formatCases, readPractice, type Practice, type Definition } from './practice'
 import { FormEvent, useEffect, useMemo, useState } from 'react'
+import { EditorDialog } from './EditorDialog'
+import { DraftValues } from './draftStorage'
+import { LessonText, CodeExample } from './LessonText'
+import { createSession } from './session'
 
 type CourseStatus = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED'
 
@@ -67,17 +73,20 @@ type FileUploadResponse = {
   downloadUrl: string
 }
 
-type TaskType = 'SINGLE_CHOICE_TEST' | 'SHORT_TEXT'
+type TaskType = 'SINGLE_CHOICE_TEST' | 'SHORT_TEXT' | 'METHOD'
 
 type LearningTask = {
   id: number
   lessonId: number
   lessonBlockId: number
   taskType: TaskType
+  practice?: Practice | null
   conditionText: string
   options: string[]
   createdAt: string
 }
+
+type TaskEditor = { taskType: TaskType; conditionText: string; correctAnswer: string | null; options: string[]; hasAttempts: boolean; practice?: Definition | null }
 
 type TaskAttemptResponse = {
   id: number
@@ -105,8 +114,7 @@ type CourseProgress = {
 }
 
 const API_URL = import.meta.env.VITE_API_URL ?? '/api/v1'
-const TOKEN_KEY = 'education_access_token'
-const USER_KEY = 'education_current_user'
+const session = createSession(localStorage)
 
 function invitationTokenFromLocation(): string | null {
   return new URLSearchParams(window.location.hash.slice(1)).get('invite') || null
@@ -156,17 +164,16 @@ const demoCourses: Course[] = [
 ]
 
 function request<T>(path: string, token?: string, options?: RequestInit): Promise<T> {
-  return fetch(`${API_URL}${path}`, {
+  return session.fetch(`${API_URL}${path}`, token, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options?.headers,
     },
   }).then(async (response) => {
     if (!response.ok) {
       const error = await response.json().catch(() => null)
-      throw new Error(error?.message ?? 'Не удалось выполнить запрос')
+      throw new Error(error?.errors ? Object.values(error.errors).join('. ') : error?.message ?? 'Не удалось выполнить запрос')
     }
     const body = await response.text()
     return body ? JSON.parse(body) as T : undefined as T
@@ -178,9 +185,8 @@ async function uploadCourseFile(file: File, courseId: number, token: string): Pr
   formData.append('file', file)
   formData.append('courseId', String(courseId))
 
-  const response = await fetch(`${API_URL}/files`, {
+  const response = await session.fetch(`${API_URL}/files`, token, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
     body: formData,
   })
   if (!response.ok) {
@@ -213,11 +219,9 @@ function statusLabel(status: CourseStatus): string {
 }
 
 function App() {
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY))
-  const [user, setUser] = useState<User | null>(() => {
-    const value = localStorage.getItem(USER_KEY)
-    return value ? (JSON.parse(value) as User) : null
-  })
+  const [user, setUser] = useState<User | null>(null)
+  const [restoring, setRestoring] = useState(Boolean(session.token))
+  const token = user ? session.token : null
   const [courses, setCourses] = useState<Course[]>(demoCourses)
   const [metrics, setMetrics] = useState<CourseMetrics>({})
   const [loading, setLoading] = useState(false)
@@ -244,9 +248,34 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (!token || !user) return
-    void loadDashboard(token, user)
+    const unsubscribe = session.subscribeToExpiry(() => {
+      resetDashboard()
+      openLogin()
+      setAuthError('Сессия истекла. Войдите снова, чтобы продолжить.')
+    })
+    const saved = session.token
+    const controller = new AbortController()
+    if (saved) {
+      void request<User>('/auth/me', saved, { signal: controller.signal, cache: 'no-store' })
+        .then((profile) => {
+          if (!controller.signal.aborted && session.token === saved) {
+            setCourses([])
+            setUser(profile)
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted && session.token === saved) {
+            setNotice('Не удалось проверить сессию. Проверьте подключение и обновите страницу.')
+          }
+        })
+        .finally(() => { if (!controller.signal.aborted) setRestoring(false) })
+    }
+    return () => { controller.abort(); unsubscribe() }
   }, [])
+
+  useEffect(() => {
+    if (token && user) void loadDashboard(token, user)
+  }, [token, user])
 
   const totals = useMemo(() => ({
     courses: courses.length,
@@ -258,6 +287,7 @@ function App() {
     setLoading(true)
     try {
       const allCourses = await request<Course[]>('/courses', activeToken)
+      if (session.token !== activeToken) return
       const visibleCourses = activeUser.role === 'STUDENT'
         ? allCourses
         : allCourses.filter((course) => course.authorId === activeUser.id)
@@ -271,21 +301,22 @@ function App() {
       const metricPairs = await Promise.all(
         visibleCourses.map(async (course) => {
           const lessons = await request<Array<unknown>>(`/courses/${course.id}/lessons`, activeToken).catch(() => [])
-          const progress = await request<Array<{ percentage: number }>>(
+          if (session.token !== activeToken) return
+          const progress = await request<Array<{ progressPercentage: number }>>(
             `/teacher/courses/${course.id}/students`,
             activeToken,
           ).catch(() => [])
           const averageProgress = progress.length
-            ? Math.round(progress.reduce((sum, item) => sum + item.percentage, 0) / progress.length)
+            ? Math.round(progress.reduce((sum, item) => sum + item.progressPercentage, 0) / progress.length)
             : null
           return [course.id, { lessons: lessons.length, students: progress.length, averageProgress }] as const
         }),
       )
-      setMetrics(Object.fromEntries(metricPairs))
+      if (session.token === activeToken) setMetrics(Object.fromEntries(metricPairs.filter(pair => pair !== undefined)))
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Не удалось загрузить курсы')
+      if (session.token === activeToken) setNotice(error instanceof Error ? error.message : 'Не удалось загрузить курсы')
     } finally {
-      setLoading(false)
+      if (session.token === activeToken) setLoading(false)
     }
   }
 
@@ -343,17 +374,20 @@ function App() {
       body: JSON.stringify({ email, password }),
     })
     const nextUser = await request<User>('/auth/me', result.token)
-    localStorage.setItem(TOKEN_KEY, result.token)
-    localStorage.setItem(USER_KEY, JSON.stringify(nextUser))
-    setToken(result.token)
+    session.start(result.token)
+    setCourses([])
     setUser(nextUser)
-    await loadDashboard(result.token, nextUser)
   }
 
   function logout() {
-    localStorage.removeItem(TOKEN_KEY)
-    localStorage.removeItem(USER_KEY)
-    setToken(null)
+    session.clear()
+    resetDashboard()
+  }
+
+  function resetDashboard() {
+    setLoading(false)
+    setShowCreateCourse(false)
+    setNotice(null)
     setUser(null)
     setCourses(demoCourses)
     setMetrics({})
@@ -454,6 +488,8 @@ function App() {
   const isStudent = user?.role === 'STUDENT'
   const isAdmin = user?.role === 'ADMIN'
 
+  if (restoring) return <main className="notice" role="status">Проверяем сессию…</main>
+
   return (
     <main className="app-shell">
       <aside className="sidebar">
@@ -486,6 +522,7 @@ function App() {
         </section>}
 
         {isAdmin && adminPage === 'USERS' ? <AdminUsersPage token={token} currentUserId={user.id} /> : isStudent ? studentCourse ? <StudentCourseViewer
+          userId={user.id}
           course={studentCourse}
           token={token}
           onBack={() => { setStudentCourse(null); setStudentPage('CATALOG') }}
@@ -498,6 +535,7 @@ function App() {
           onOpen={(course) => { setStudentCourse(course); setStudentPage('CATALOG') }}
         /> : workspaceCourse ? <CourseWorkspace
           course={workspaceCourse}
+          userId={user?.id ?? 0}
           token={token}
           onBack={() => setWorkspaceCourse(null)}
           onCourseUpdated={(nextCourse) => {
@@ -677,9 +715,12 @@ function StudentCourseCard({ course, accent, onOpen }: { course: Course; accent:
   </article>
 }
 
-function StudentCourseViewer({ course, token, onBack, readOnly = false }: { course: Course; token: string | null; onBack: () => void; readOnly?: boolean }) {
+function StudentCourseViewer({ userId, course, token, onBack, readOnly = false }: { userId: number; course: Course; token: string | null; onBack: () => void; readOnly?: boolean }) {
   const [lessons, setLessons] = useState<Lesson[]>([])
   const [tasks, setTasks] = useState<LearningTask[]>([])
+  const [tasksLoading, setTasksLoading] = useState(false)
+  const [tasksError, setTasksError] = useState<string | null>(null)
+  const [taskReload, setTaskReload] = useState(0)
   const [completedLessonIds, setCompletedLessonIds] = useState<number[]>([])
   const [completingLesson, setCompletingLesson] = useState(false)
   const [progressError, setProgressError] = useState<string | null>(null)
@@ -740,15 +781,20 @@ function StudentCourseViewer({ course, token, onBack, readOnly = false }: { cour
       return
     }
     let active = true
+    setTasks([])
+    setTasksLoading(true)
+    setTasksError(null)
+    setProgressError(null)
     void request<LearningTask[]>(`/lessons/${selectedLessonId}/tasks`, token)
       .then((nextTasks) => {
         if (active) setTasks(nextTasks)
       })
-      .catch(() => {
-        if (active) setTasks([])
+      .catch((requestError) => {
+        if (active) setTasksError(requestError instanceof Error ? requestError.message : 'Не удалось загрузить задания')
       })
+      .finally(() => { if (active) setTasksLoading(false) })
     return () => { active = false }
-  }, [selectedLessonId, token])
+  }, [selectedLessonId, token, taskReload])
 
   return <section className="student-course-viewer">
     <button className="back-link" onClick={onBack}>{readOnly ? '← К редактированию курса' : '← К каталогу курсов'}</button>
@@ -761,20 +807,27 @@ function StudentCourseViewer({ course, token, onBack, readOnly = false }: { cour
       {selectedLesson && <article className="student-lesson">
         <p className="eyebrow">УРОК {selectedLesson.orderIndex}{completedLessonIds.includes(selectedLesson.id) ? ' · ЗАВЕРШЁН' : ''}</p><h2>{selectedLesson.title}</h2>
         {selectedLesson.description && <p className="student-lesson-description">{selectedLesson.description}</p>}
-        <div className="student-blocks">{selectedLesson.blocks.map((block) => <StudentBlock key={block.id} block={block} task={tasks.find((task) => task.lessonBlockId === block.id)} token={token} readOnly={readOnly} />)}</div>
-        {!readOnly && <div className="lesson-completion"><div><strong>{completedLessonIds.includes(selectedLesson.id) ? 'Урок завершён' : 'Завершить урок'}</strong><p>{completedLessonIds.includes(selectedLesson.id) ? 'Прогресс сохранён в вашем аккаунте.' : 'После выполнения заданий отметьте урок как завершённый.'}</p></div><button className="primary-button" disabled={completingLesson || completedLessonIds.includes(selectedLesson.id)} onClick={() => void completeSelectedLesson()}>{completedLessonIds.includes(selectedLesson.id) ? '✓ Завершено' : completingLesson ? 'Сохраняем…' : 'Завершить урок'}</button>{progressError && <p className="asset-error">{progressError}</p>}</div>}
+        {tasksLoading && <p role="status">Загружаем задания…</p>}
+        {tasksError && <div className="notice" role="alert">{tasksError}<button onClick={() => setTaskReload((value) => value + 1)}>Повторить</button></div>}
+        <div className="student-blocks">{selectedLesson.blocks.map((block) => <StudentBlock userId={userId} key={block.id} block={block} task={tasks.find((task) => task.lessonBlockId === block.id)} token={token} readOnly={readOnly} />)}</div>
+        {!readOnly && <div className="lesson-completion"><div><strong>{completedLessonIds.includes(selectedLesson.id) ? 'Урок завершён' : 'Завершить урок'}</strong><p>{completedLessonIds.includes(selectedLesson.id) ? 'Прогресс сохранён в вашем аккаунте.' : 'После выполнения заданий отметьте урок как завершённый.'}</p></div><button className="primary-button" disabled={completingLesson || tasksLoading || Boolean(tasksError) || completedLessonIds.includes(selectedLesson.id)} onClick={() => void completeSelectedLesson()}>{completedLessonIds.includes(selectedLesson.id) ? '✓ Завершено' : completingLesson ? 'Сохраняем…' : 'Завершить урок'}</button>{progressError && <p className="asset-error">{progressError}</p>}</div>}
       </article>}
     </div> : <div className="student-empty"><span>▤</span><h2>В курсе пока нет уроков</h2><p>Вернитесь позже: преподаватель ещё наполняет курс материалами.</p></div>}
   </section>
 }
 
-function StudentBlock({ block, task, token, readOnly }: { block: LessonBlock; task?: LearningTask; token: string | null; readOnly: boolean }) {
+function StudentBlock({ userId, block, task, token, readOnly }: { userId: number; block: LessonBlock; task?: LearningTask; token: string | null; readOnly: boolean }) {
   const text = contentValue(block.content, 'text')
   const title = contentValue(block.content, 'title')
   const url = contentValue(block.content, 'url')
 
-  if (block.blockType === 'TEXT') return <section className="student-block prose-block"><p>{text}</p></section>
-  if (block.blockType === 'CODE') return <section className="student-block code-block"><div><span>КОД</span><small>{contentValue(block.content, 'language') || 'text'}</small></div><pre><code>{contentValue(block.content, 'code')}</code></pre></section>
+  if (block.blockType === 'TEXT') return <section className="student-block prose-block"><LessonText text={text} formatted={contentValue(block.content, "format") === "MARKDOWN"} /></section>
+  if (block.blockType === 'CODE') return <CodeExample code={contentValue(block.content, "code")} language={contentValue(block.content, "language")} />
+  if (task?.taskType === 'METHOD' && task.practice && token) {
+    return <PracticePanel key={task.id} userId={userId} taskId={task.id} question={task.conditionText}
+      practice={task.practice} preview={readOnly} token={token} request={request} />
+  }
+  if (block.content.taskType === 'METHOD') return <p>Практика пока недоступна.</p>
   if (block.blockType === 'TEST') return <StudentTask block={block} task={task} token={token} readOnly={readOnly} />
   if (block.blockType === 'IMAGE') return <StudentImage url={url} alt={contentValue(block.content, 'alt')} token={token} />
   if (block.blockType === 'VIDEO') return <StudentVideo url={url} title={title} token={token} />
@@ -814,7 +867,7 @@ function StudentTask({ block, task, token, readOnly }: { block: LessonBlock; tas
 }
 
 function useAssetUrl(url: string, token: string | null) {
-  const [assetUrl, setAssetUrl] = useState(url ? resourceUrl(url) : '')
+  const [assetUrl, setAssetUrl] = useState('')
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -838,14 +891,15 @@ function useAssetUrl(url: string, token: string | null) {
     let active = true
     setAssetUrl('')
     setError(null)
-    void fetch(resourceUrl(inlineResourceUrl(url)), { headers: { Authorization: `Bearer ${token}` } })
+    void session.fetch(resourceUrl(inlineResourceUrl(url)), token)
       .then(async (response) => {
         if (!response.ok) throw new Error('Не удалось загрузить материал')
         return response.blob()
       })
       .then((blob) => {
+        if (!active) return
         objectUrl = URL.createObjectURL(blob)
-        if (active) setAssetUrl(objectUrl)
+        setAssetUrl(objectUrl)
       })
       .catch((requestError) => {
         if (active) setError(requestError instanceof Error ? requestError.message : 'Не удалось загрузить материал')
@@ -903,7 +957,7 @@ function lessonWord(count: number): string {
   return count % 10 === 1 && count % 100 !== 11 ? 'урок' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20) ? 'урока' : 'уроков'
 }
 
-function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: Course; token: string | null; onBack: () => void; onCourseUpdated: (course: Course) => void }) {
+function CourseWorkspace({ course, userId, token, onBack, onCourseUpdated }: { course: Course; userId: number; token: string | null; onBack: () => void; onCourseUpdated: (course: Course) => void }) {
   const [lessons, setLessons] = useState<Lesson[]>([])
   const [activeSection, setActiveSection] = useState<'LESSONS' | 'STUDENTS' | 'INVITATIONS'>('LESSONS')
   const [students, setStudents] = useState<StudentProgress[]>([])
@@ -917,10 +971,28 @@ function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: C
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [showLessonDialog, setShowLessonDialog] = useState(false)
+  const [lessonToEdit, setLessonToEdit] = useState<Lesson | null>(null)
   const [showCourseDialog, setShowCourseDialog] = useState(false)
   const [showBlockDialog, setShowBlockDialog] = useState(false)
   const [blockToEdit, setBlockToEdit] = useState<LessonBlock | null>(null)
   const [previewing, setPreviewing] = useState(false)
+  const [taskToEdit, setTaskToEdit] = useState<TaskEditor | null>(null)
+  const draftPrefix = `education-editor:${userId}:course:${course.id}`
+
+  async function editBlock(block: LessonBlock) {
+    if (!token) return
+    setSaving(true)
+    try {
+      const task = block.blockType === 'TEST'
+        ? await request<TaskEditor | null>(`/lessons/blocks/${block.id}/task-editor`, token, { cache: 'no-store' })
+        : null
+      setTaskToEdit(task ?? null)
+      setBlockToEdit(block)
+      setShowBlockDialog(true)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Не удалось открыть задание')
+    } finally { setSaving(false) }
+  }
 
   const selectedLesson = lessons.find((lesson) => lesson.id === selectedLessonId) ?? null
 
@@ -929,13 +1001,16 @@ function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: C
     void loadLessons()
   }, [course.id, token])
 
-  async function loadLessons() {
+  async function loadLessons(preferredId?: number) {
     if (!token) return
     setLoading(true)
     try {
       const nextLessons = await request<Lesson[]>(`/courses/${course.id}/lessons`, token)
       setLessons(nextLessons)
-      setSelectedLessonId((currentId) => nextLessons.some((lesson) => lesson.id === currentId) ? currentId : nextLessons[0]?.id ?? null)
+      setSelectedLessonId((currentId) => {
+        const candidate = preferredId ?? currentId
+        return nextLessons.some((lesson) => lesson.id === candidate) ? candidate : nextLessons[0]?.id ?? null
+      })
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Не удалось загрузить уроки')
     } finally {
@@ -976,7 +1051,8 @@ function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: C
   async function createInvitation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!token) return
-    const form = new FormData(event.currentTarget)
+    const formElement = event.currentTarget
+    const form = new FormData(formElement)
     setSaving(true)
     setInvitationsError(null)
     try {
@@ -985,7 +1061,7 @@ function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: C
         body: JSON.stringify({ email: String(form.get('email') ?? '').trim() }),
       })
       setInvitations((currentInvitations) => [invitation, ...currentInvitations])
-      event.currentTarget.reset()
+      formElement.reset()
       setNotice('Приглашение создано. Оно будет доступно для принятия в течение семи дней.')
     } catch (error) {
       setInvitationsError(error instanceof Error ? error.message : 'Не удалось создать приглашение')
@@ -994,30 +1070,26 @@ function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: C
     }
   }
 
-  async function saveLesson(event: FormEvent<HTMLFormElement>) {
+  async function saveLesson(event: FormEvent<HTMLFormElement>): Promise<boolean> {
     event.preventDefault()
-    if (!token) return
+    if (!token) return false
     const form = new FormData(event.currentTarget)
     const orderIndex = Number(form.get('orderIndex'))
     const body = {
       title: String(form.get('title') ?? '').trim(),
       description: String(form.get('description') ?? '').trim() || null,
       orderIndex,
-      ...(selectedLesson ? { isPublished: form.get('isPublished') === 'on' } : {}),
+      ...(lessonToEdit ? { isPublished: form.get('isPublished') === 'on' } : {}),
     }
     setSaving(true)
     try {
-      const lesson = selectedLesson
-        ? await request<Lesson>(`/lessons/${selectedLesson.id}`, token, { method: 'PUT', body: JSON.stringify(body) })
+      const lesson = lessonToEdit
+        ? await request<Lesson>(`/lessons/${lessonToEdit.id}`, token, { method: 'PUT', body: JSON.stringify(body) })
         : await request<Lesson>(`/courses/${course.id}/lessons`, token, { method: 'POST', body: JSON.stringify(body) })
-      setLessons((currentLessons) => selectedLesson
-        ? currentLessons.map((currentLesson) => currentLesson.id === lesson.id ? lesson : currentLesson).sort((a, b) => a.orderIndex - b.orderIndex)
-        : [...currentLessons, lesson].sort((a, b) => a.orderIndex - b.orderIndex))
-      setSelectedLessonId(lesson.id)
+      await loadLessons(lesson.id)
       setShowLessonDialog(false)
-      setNotice(selectedLesson ? 'Урок сохранён.' : 'Урок добавлен в курс.')
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Не удалось сохранить урок')
+      setNotice(lessonToEdit ? 'Урок сохранён.' : 'Урок добавлен в курс.')
+      return true
     } finally {
       setSaving(false)
     }
@@ -1028,8 +1100,7 @@ function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: C
     setSaving(true)
     try {
       await request<void>(`/lessons/${selectedLesson.id}`, token, { method: 'DELETE' })
-      setLessons((currentLessons) => currentLessons.filter((lesson) => lesson.id !== selectedLesson.id))
-      setSelectedLessonId(null)
+      await loadLessons()
       setNotice('Урок удалён.')
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Не удалось удалить урок')
@@ -1038,22 +1109,27 @@ function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: C
     }
   }
 
-  async function saveBlock(event: FormEvent<HTMLFormElement>) {
+  async function saveBlock(event: FormEvent<HTMLFormElement>): Promise<boolean> {
     event.preventDefault()
-    if (!token || !selectedLesson) return
+    if (!token || !selectedLesson) return false
     const form = new FormData(event.currentTarget)
     const blockType = String(form.get('blockType')) as BlockType
     const orderIndex = Number(form.get('orderIndex'))
     let content = blockContentFromForm(blockType, form)
-    const taskPayload = blockType === 'TEST' ? {
+    const taskPayload = blockType !== 'TEST' || taskToEdit?.hasAttempts ? null : form.get('taskType') === 'METHOD' ? {
+      taskType: 'METHOD', conditionText: String(form.get('question') ?? '').trim(), practice: readPractice(form),
+    } : {
       taskType: String(form.get('taskType') ?? 'SINGLE_CHOICE_TEST') as TaskType,
       conditionText: String(form.get('question') ?? '').trim(),
       correctAnswer: String(form.get('correctAnswer') ?? '').trim(),
       options: String(form.get('options') ?? '').split('\n').map((option) => option.trim()).filter(Boolean),
-    } : null
+    }
     const mediaFile = form.get('mediaFile')
     setSaving(true)
     try {
+      if (mediaFile instanceof File && mediaFile.size > 50 * 1024 * 1024) {
+        throw new Error('Размер файла превышает 50 МБ.')
+      }
       if (mediaFile instanceof File && mediaFile.size > 0) {
         const uploadedFile = await uploadCourseFile(mediaFile, course.id, token)
         content = {
@@ -1067,27 +1143,20 @@ function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: C
       if (['IMAGE', 'VIDEO', 'FILE'].includes(blockType) && !contentValue(content, 'url')) {
         throw new Error('Выберите файл на устройстве или укажите ссылку.')
       }
-      const savedBlock = blockToEdit
-        ? await request<LessonBlock>(`/lessons/blocks/${blockToEdit.id}`, token, {
+      await (blockToEdit
+        ? request<LessonBlock>(`/lessons/blocks/${blockToEdit.id}`, token, {
           method: 'PUT',
-          body: JSON.stringify({ blockType, content, orderIndex }),
+          body: JSON.stringify({ blockType, content, orderIndex, task: taskPayload }),
         })
-        : await request<LessonBlock>(`/lessons/${selectedLesson.id}/blocks`, token, {
+        : request<LessonBlock>(`/lessons/${selectedLesson.id}/blocks`, token, {
           method: 'POST',
-          body: JSON.stringify({ blockType, content, orderIndex }),
-        })
-      if (taskPayload) {
-        await request<LearningTask>(`/lessons/${selectedLesson.id}/tasks`, token, {
-          method: 'POST',
-          body: JSON.stringify({ ...taskPayload, lessonBlockId: savedBlock.id }),
-        })
-      }
+          body: JSON.stringify({ blockType, content, orderIndex, task: taskPayload }),
+        }))
       await loadLessons()
       setShowBlockDialog(false)
       setBlockToEdit(null)
       setNotice(blockToEdit ? 'Блок сохранён.' : 'Блок добавлен в урок.')
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Не удалось сохранить блок')
+      return true
     } finally {
       setSaving(false)
     }
@@ -1127,9 +1196,9 @@ function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: C
     }
   }
 
-  async function saveCourse(event: FormEvent<HTMLFormElement>) {
+  async function saveCourse(event: FormEvent<HTMLFormElement>): Promise<boolean> {
     event.preventDefault()
-    if (!token) return
+    if (!token) return false
     const form = new FormData(event.currentTarget)
     setSaving(true)
     try {
@@ -1146,8 +1215,7 @@ function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: C
       onCourseUpdated(nextCourse)
       setShowCourseDialog(false)
       setNotice('Настройки курса сохранены.')
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Не удалось сохранить настройки курса')
+      return true
     } finally {
       setSaving(false)
     }
@@ -1181,25 +1249,25 @@ function CourseWorkspace({ course, token, onBack, onCourseUpdated }: { course: C
     }
   }
 
-  if (previewing) return <StudentCourseViewer course={course} token={token} onBack={() => setPreviewing(false)} readOnly />
+  if (previewing) return <StudentCourseViewer userId={userId} course={course} token={token} onBack={() => setPreviewing(false)} readOnly />
 
   return <section className="workspace">
     <button className="back-link" onClick={onBack}>← Все курсы</button>
     <div className="workspace-hero"><div><p className="eyebrow">{statusLabel(course.status)} · {course.visibility === 'PUBLIC' ? 'Публичный курс' : 'Приватный курс'}</p><h1>{course.title}</h1><p>{course.description || 'Описание можно дополнить в настройках курса.'}</p></div><div className="workspace-actions"><button className="secondary-button" onClick={() => setPreviewing(true)}>Предпросмотр</button><button className="secondary-button" onClick={() => setShowCourseDialog(true)}>Настройки курса</button>{course.status !== 'ARCHIVED' && <button className="danger-button" disabled={saving} onClick={() => void archiveCourse()}>Архивировать</button>}<button className="primary-button" disabled={saving || course.status !== 'DRAFT'} onClick={() => void publishCourse()}>{course.status === 'PUBLISHED' ? 'Опубликован' : course.status === 'ARCHIVED' ? 'В архиве' : 'Опубликовать курс'}</button></div></div>
     {notice && <div className="notice workspace-notice" role="status">{notice}<button aria-label="Закрыть уведомление" onClick={() => setNotice(null)}>×</button></div>}
-    <div className="workspace-grid"><aside><p>СОДЕРЖАНИЕ КУРСА</p><button className={`outline-item ${activeSection === 'LESSONS' ? 'active' : ''}`} onClick={() => setActiveSection('LESSONS')}>▤ Уроки <span>{lessons.length}</span></button><button className={`outline-item ${activeSection === 'STUDENTS' ? 'active' : ''}`} onClick={() => void openStudents()}>◔ Студенты <span>{students.length || '—'}</span></button>{course.visibility === 'PRIVATE' && <button className={`outline-item ${activeSection === 'INVITATIONS' ? 'active' : ''}`} onClick={() => void openInvitations()}>✉ Приглашения <span>{invitations.length || '—'}</span></button>}<button className="outline-item" onClick={() => setShowCourseDialog(true)}>◎ О курсе</button>{activeSection === 'LESSONS' && <button className="add-lesson-link" onClick={() => { setSelectedLessonId(null); setShowLessonDialog(true) }}>＋ Добавить урок</button>}</aside>
+    <div className="workspace-grid"><aside><p>СОДЕРЖАНИЕ КУРСА</p><button className={`outline-item ${activeSection === 'LESSONS' ? 'active' : ''}`} onClick={() => setActiveSection('LESSONS')}>▤ Уроки <span>{lessons.length}</span></button><button className={`outline-item ${activeSection === 'STUDENTS' ? 'active' : ''}`} onClick={() => void openStudents()}>◔ Студенты <span>{students.length || '—'}</span></button>{course.visibility === 'PRIVATE' && <button className={`outline-item ${activeSection === 'INVITATIONS' ? 'active' : ''}`} onClick={() => void openInvitations()}>✉ Приглашения <span>{invitations.length || '—'}</span></button>}<button className="outline-item" onClick={() => setShowCourseDialog(true)}>◎ О курсе</button>{activeSection === 'LESSONS' && <button className="add-lesson-link" onClick={() => { setLessonToEdit(null); setShowLessonDialog(true) }}>＋ Добавить урок</button>}</aside>
       <article className="lesson-editor">
         {activeSection === 'STUDENTS' ? <TeacherProgressPanel students={students} loading={studentsLoading} error={studentsError} onRetry={() => void openStudents()} /> : activeSection === 'INVITATIONS' ? <InvitationPanel invitations={invitations} loading={invitationsLoading} saving={saving} error={invitationsError} onRetry={() => void openInvitations()} onSubmit={createInvitation} /> : loading ? <p className="editor-placeholder">Загружаем уроки…</p> : selectedLesson ? <>
-          <div className="lesson-editor-head"><div><p className="eyebrow">УРОК {selectedLesson.orderIndex} · {selectedLesson.isPublished ? 'ОПУБЛИКОВАН' : 'ЧЕРНОВИК'}</p><h2>{selectedLesson.title}</h2></div><div className="lesson-actions"><button className="secondary-button" onClick={() => setShowLessonDialog(true)}>Редактировать</button><button className="danger-button" disabled={saving} onClick={() => void deleteLesson()}>Удалить</button></div></div>
+          <div className="lesson-editor-head"><div><p className="eyebrow">УРОК {selectedLesson.orderIndex} · {selectedLesson.isPublished ? 'ОПУБЛИКОВАН' : 'ЧЕРНОВИК'}</p><h2>{selectedLesson.title}</h2></div><div className="lesson-actions"><button className="secondary-button" onClick={() => { setLessonToEdit(selectedLesson); setShowLessonDialog(true) }}>Редактировать</button><button className="danger-button" disabled={saving} onClick={() => void deleteLesson()}>Удалить</button></div></div>
           <p className="lesson-description">{selectedLesson.description || 'У этого урока пока нет описания.'}</p>
-          <section className="blocks-editor"><div className="blocks-heading"><div><p className="eyebrow">СОДЕРЖИМОЕ УРОКА</p><h3>{selectedLesson.blocks.length ? `${selectedLesson.blocks.length} ${blockWord(selectedLesson.blocks.length)}` : 'Пока нет материалов'}</h3></div><button className="primary-button" onClick={() => { setBlockToEdit(null); setShowBlockDialog(true) }}><span>＋</span> Добавить блок</button></div>{selectedLesson.blocks.length ? <div className="blocks-list">{[...selectedLesson.blocks].sort((a, b) => a.orderIndex - b.orderIndex).map((block, index) => <LessonBlockCard key={block.id} block={block} isFirst={index === 0} isLast={index === selectedLesson.blocks.length - 1} disabled={saving} onMove={moveBlock} onEdit={() => { setBlockToEdit(block); setShowBlockDialog(true) }} onDelete={() => void deleteBlock(block)} />)}</div> : <div className="blocks-empty"><span>＋</span><p>Соберите урок из текстов, кода, тестов, медиа и ссылок.</p><button className="secondary-button" onClick={() => { setBlockToEdit(null); setShowBlockDialog(true) }}>Выбрать первый блок</button></div>}</section>
-        </> : <div className="empty-editor"><span>▤</span><h2>Курс создан. Начнём с первого урока?</h2><p>Добавьте урок, затем отредактируйте его название, описание и статус публикации.</p><button className="primary-button" onClick={() => setShowLessonDialog(true)}><span>＋</span> Добавить первый урок</button></div>}
+          <section className="blocks-editor"><div className="blocks-heading"><div><p className="eyebrow">СОДЕРЖИМОЕ УРОКА</p><h3>{selectedLesson.blocks.length ? `${selectedLesson.blocks.length} ${blockWord(selectedLesson.blocks.length)}` : 'Пока нет материалов'}</h3></div><button className="primary-button" onClick={() => { setBlockToEdit(null); setTaskToEdit(null); setShowBlockDialog(true) }}><span>＋</span> Добавить блок</button></div>{selectedLesson.blocks.length ? <div className="blocks-list">{[...selectedLesson.blocks].sort((a, b) => a.orderIndex - b.orderIndex).map((block, index) => <LessonBlockCard key={block.id} block={block} isFirst={index === 0} isLast={index === selectedLesson.blocks.length - 1} disabled={saving} onMove={moveBlock} onEdit={() => void editBlock(block)} onDelete={() => void deleteBlock(block)} />)}</div> : <div className="blocks-empty"><span>＋</span><p>Соберите урок из текстов, кода, тестов, медиа и ссылок.</p><button className="secondary-button" onClick={() => { setBlockToEdit(null); setTaskToEdit(null); setShowBlockDialog(true) }}>Выбрать первый блок</button></div>}</section>
+        </> : <div className="empty-editor"><span>▤</span><h2>Курс создан. Начнём с первого урока?</h2><p>Добавьте урок, затем отредактируйте его название, описание и статус публикации.</p><button className="primary-button" onClick={() => { setLessonToEdit(null); setShowLessonDialog(true) }}><span>＋</span> Добавить первый урок</button></div>}
       </article>
-      <section className="lesson-list" aria-label="Список уроков"><div className="lesson-list-title"><h2>Уроки</h2><button onClick={() => { setSelectedLessonId(null); setShowLessonDialog(true) }}>＋</button></div>{lessons.map((lesson) => <button key={lesson.id} className={`lesson-list-item ${lesson.id === selectedLessonId ? 'selected' : ''}`} onClick={() => setSelectedLessonId(lesson.id)}><span>{lesson.orderIndex}</span><div><strong>{lesson.title}</strong><small>{lesson.isPublished ? 'Опубликован' : 'Черновик'}</small></div></button>)}</section>
+      <section className="lesson-list" aria-label="Список уроков"><div className="lesson-list-title"><h2>Уроки</h2><button onClick={() => { setLessonToEdit(null); setShowLessonDialog(true) }}>＋</button></div>{lessons.map((lesson) => <button key={lesson.id} className={`lesson-list-item ${lesson.id === selectedLessonId ? 'selected' : ''}`} onClick={() => setSelectedLessonId(lesson.id)}><span>{lesson.orderIndex}</span><div><strong>{lesson.title}</strong><small>{lesson.isPublished ? 'Опубликован' : 'Черновик'}</small></div></button>)}</section>
     </div>
-    {showLessonDialog && <LessonDialog lesson={selectedLesson} nextOrderIndex={lessons.length + 1} loading={saving} onClose={() => setShowLessonDialog(false)} onSubmit={saveLesson} />}
-    {showCourseDialog && <CourseSettingsDialog course={course} loading={saving} onClose={() => setShowCourseDialog(false)} onSubmit={saveCourse} />}
-    {showBlockDialog && selectedLesson && <BlockDialog block={blockToEdit} nextOrderIndex={nextBlockOrderIndex(selectedLesson.blocks)} loading={saving} onClose={() => { setShowBlockDialog(false); setBlockToEdit(null) }} onSubmit={saveBlock} />}
+    {showLessonDialog && <LessonDialog draftKey={`${draftPrefix}:lesson:${lessonToEdit?.id ?? "new"}`} lesson={lessonToEdit} nextOrderIndex={lessons.length + 1} loading={saving} onClose={() => setShowLessonDialog(false)} onSubmit={saveLesson} />}
+    {showCourseDialog && <CourseSettingsDialog draftKey={`${draftPrefix}:settings`} course={course} loading={saving} onClose={() => setShowCourseDialog(false)} onSubmit={saveCourse} />}
+    {showBlockDialog && selectedLesson && <BlockDialog draftKey={`${draftPrefix}:lesson:${selectedLesson.id}:block:${blockToEdit?.id ?? "new"}`} task={taskToEdit} block={blockToEdit} nextOrderIndex={nextBlockOrderIndex(selectedLesson.blocks)} loading={saving} onClose={() => { setShowBlockDialog(false); setBlockToEdit(null) }} onSubmit={saveBlock} />}
   </section>
 }
 
@@ -1238,8 +1306,8 @@ function InvitationLink({ token, email }: { token: string; email: string }) {
 
 function blockContentFromForm(blockType: BlockType, form: FormData): Record<string, unknown> {
   const value = (name: string) => String(form.get(name) ?? '').trim()
-  if (blockType === 'TEXT') return { text: value('text') }
-  if (blockType === 'CODE') return { code: value('code'), language: value('language') || 'text' }
+  if (blockType === 'TEXT') return { text: value('text'), format: value('format') || 'PLAIN' }
+  if (blockType === 'CODE') return { code: String(form.get('code') ?? ''), language: value('language') || 'text' }
   if (blockType === 'TEST') return { question: value('question'), taskType: value('taskType') || 'SINGLE_CHOICE_TEST', options: value('options').split('\n').map((option) => option.trim()).filter(Boolean) }
   if (blockType === 'IMAGE') return { url: value('url'), alt: value('alt') }
   if (blockType === 'VIDEO') return { url: value('url'), title: value('title') }
@@ -1262,7 +1330,7 @@ function blockWord(count: number): string {
 }
 
 function blockLabel(type: BlockType): string {
-  return ({ TEXT: 'Текст', CODE: 'Код', TEST: 'Тест', IMAGE: 'Изображение', VIDEO: 'Видео', FILE: 'Файл', LINK: 'Ссылка', CALLOUT: 'Предупреждение' })[type]
+  return ({ TEXT: 'Текст', CODE: 'Код', TEST: 'Задание или тест', IMAGE: 'Изображение', VIDEO: 'Видео', FILE: 'Файл', LINK: 'Ссылка', CALLOUT: 'Предупреждение' })[type]
 }
 
 function blockIcon(type: BlockType): string {
@@ -1275,29 +1343,70 @@ function LessonBlockCard({ block, isFirst, isLast, disabled, onMove, onEdit, onD
   return <article className={`block-card block-${block.blockType.toLowerCase()}`}><div className="block-order"><span>{block.orderIndex}</span><button disabled={isFirst || disabled} onClick={() => onMove(block, -1)} aria-label="Переместить выше">↑</button><button disabled={isLast || disabled} onClick={() => onMove(block, 1)} aria-label="Переместить ниже">↓</button></div><div className="block-icon">{blockIcon(block.blockType)}</div><div className="block-card-body"><small>{blockLabel(block.blockType)}</small><strong>{title}</strong>{preview && <p>{preview}</p>}</div><div className="block-card-actions"><button disabled={disabled} onClick={onEdit}>Изменить</button><button className="delete-link" disabled={disabled} onClick={onDelete}>Удалить</button></div></article>
 }
 
-function BlockDialog({ block, nextOrderIndex, loading, onClose, onSubmit }: { block: LessonBlock | null; nextOrderIndex: number; loading: boolean; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
-  const [type, setType] = useState<BlockType>(block?.blockType ?? 'TEXT')
+const editable = { onChange: () => {} }
+const fieldValue = (values: DraftValues, name: string) => String(values[name] ?? '')
+
+function BlockDialog({ draftKey, block, task, nextOrderIndex, loading, onClose, onSubmit }: { draftKey: string; block: LessonBlock | null; task: TaskEditor | null; nextOrderIndex: number; loading: boolean; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => Promise<boolean> }) {
   const content = block?.content ?? {}
-  return <div className="modal-backdrop" role="presentation" onMouseDown={onClose}><section className="create-dialog block-dialog" role="dialog" aria-modal="true" aria-labelledby="block-dialog-title" onMouseDown={(event) => event.stopPropagation()}><button className="close-modal" onClick={onClose} aria-label="Закрыть">×</button><div className="wizard-head"><span className="dialog-icon">{blockIcon(type)}</span><div><p>{block ? 'РЕДАКТИРОВАНИЕ БЛОКА' : 'НОВЫЙ БЛОК'}</p><h2 id="block-dialog-title">{block ? 'Настройте содержимое' : 'Добавьте материал'}</h2></div></div><form className="course-form" onSubmit={onSubmit}><label>Тип блока<select name="blockType" value={type} onChange={(event) => setType(event.target.value as BlockType)}>{(['TEXT', 'CODE', 'TEST', 'IMAGE', 'VIDEO', 'FILE', 'LINK', 'CALLOUT'] as BlockType[]).map((item) => <option key={item} value={item}>{blockLabel(item)}</option>)}</select></label><BlockFields type={type} content={content} /><label>Порядок в уроке<input name="orderIndex" type="number" min="1" defaultValue={block?.orderIndex ?? nextOrderIndex} required /></label><div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>Отмена</button><button className="primary-button" disabled={loading}>{loading ? 'Сохраняем…' : block ? 'Сохранить блок' : 'Добавить блок'}</button></div></form></section></div>
+  const initialValues: DraftValues = {
+    blockType: block?.blockType ?? 'TEXT', orderIndex: String(block?.orderIndex ?? nextOrderIndex),
+    format: contentValue(content, 'format') || 'PLAIN', text: contentValue(content, 'text'), code: contentValue(content, 'code'), language: contentValue(content, 'language'),
+    question: task?.conditionText ?? contentValue(content, 'question'), taskType: task?.taskType ?? (contentValue(content, 'taskType') || 'SINGLE_CHOICE_TEST'),
+    practiceLanguage: task?.practice?.language ?? 'JAVA',
+    ...Object.fromEntries(Object.entries(templates).map(([id, code]) => ['starter_' + id,
+      task?.practice?.language === id ? task.practice.starter : code])),
+    requiredPractice: task?.practice?.required ?? false,
+    examples: formatCases(task?.practice?.examples ?? []),
+    hiddenTests: formatCases(task?.practice?.hidden ?? []),
+    options: (task?.options ?? contentList(content, 'options')).join('\n'), correctAnswer: task?.correctAnswer ?? '',
+    url: contentValue(content, 'url'), title: contentValue(content, 'title'), alt: contentValue(content, 'alt'),
+    description: contentValue(content, 'description'), variant: contentValue(content, 'variant') || 'INFO',
+  }
+  return <EditorDialog draftKey={draftKey} initialValues={initialValues} title={block ? 'Настройте содержимое' : 'Добавьте материал'} eyebrow={block ? 'РЕДАКТИРОВАНИЕ БЛОКА' : 'НОВЫЙ БЛОК'} icon="¶" loading={loading} onClose={onClose} onSubmit={onSubmit} submitLabel={block ? 'Сохранить блок' : 'Добавить блок'}>
+    {(values, update) => <>
+      {task?.hasAttempts && <p className="editor-hint">У задания есть сохранённые попытки. Можно изменить порядок блока. Для изменения задания создайте новый блок.</p>}
+      <label>Тип блока<select name="blockType" value={fieldValue(values, 'blockType')} {...editable} disabled={task?.hasAttempts}>{(['TEXT', 'CODE', 'TEST', 'IMAGE', 'VIDEO', 'FILE', 'LINK', 'CALLOUT'] as BlockType[]).map((item) => <option key={item} value={item}>{blockLabel(item)}</option>)}</select>{task?.hasAttempts && <input type="hidden" name="blockType" value="TEST" />}</label>
+      <fieldset className="editor-fields" disabled={task?.hasAttempts}><BlockFields type={task?.hasAttempts ? 'TEST' : fieldValue(values, 'blockType') as BlockType} values={task?.hasAttempts ? initialValues : values} update={update} /></fieldset>
+      <label>Порядок в уроке<input name="orderIndex" type="number" min="1" value={fieldValue(values, 'orderIndex')} {...editable} required /></label>
+    </>}
+  </EditorDialog>
 }
 
-function BlockFields({ type, content }: { type: BlockType; content: Record<string, unknown> }) {
-  if (type === 'TEXT') return <label>Текст<textarea name="text" defaultValue={contentValue(content, 'text')} rows={7} required /></label>
-  if (type === 'CODE') return <><label>Код<textarea className="code-input" name="code" defaultValue={contentValue(content, 'code')} rows={8} required /></label><label>Язык<input name="language" defaultValue={contentValue(content, 'language')} placeholder="Java, SQL, JavaScript…" /></label></>
-  if (type === 'TEST') return <><label>Тип задания<select name="taskType" defaultValue={contentValue(content, 'taskType') || 'SINGLE_CHOICE_TEST'}><option value="SINGLE_CHOICE_TEST">Тест с одним правильным ответом</option><option value="SHORT_TEXT">Короткий текстовый ответ</option></select></label><label>Вопрос<textarea name="question" defaultValue={contentValue(content, 'question')} rows={3} required /></label><label>Варианты ответа <span className="optional">для теста: по одному в строке, минимум два</span><textarea name="options" defaultValue={Array.isArray(content.options) ? content.options.filter((item): item is string => typeof item === 'string').join('\n') : ''} rows={4} /></label><label>Правильный ответ <span className="optional">не будет доступен студенту</span><input name="correctAnswer" required /></label></>
-  if (type === 'IMAGE') return <><label>Изображение с устройства <span className="optional">JPG, PNG или GIF, до 50 МБ</span><input className="file-input" name="mediaFile" type="file" accept="image/jpeg,image/png,image/gif" /></label><p className="upload-or">или укажите прямую ссылку на изображение</p><label>Ссылка на изображение<input name="url" type="url" defaultValue={contentValue(content, 'url')} placeholder="https://…" /></label><label>Альтернативный текст<input name="alt" defaultValue={contentValue(content, 'alt')} /></label></>
-  if (type === 'VIDEO') return <><label>Видео с устройства <span className="optional">MP4 или WebM, до 50 МБ</span><input className="file-input" name="mediaFile" type="file" accept="video/mp4,video/webm" /></label><p className="upload-or">или укажите прямую ссылку на видео / YouTube</p><label>Ссылка на видео<input name="url" type="url" defaultValue={contentValue(content, 'url')} placeholder="https://…" /></label><label>Название видео<input name="title" defaultValue={contentValue(content, 'title')} /></label></>
-  if (type === 'FILE') return <><label>Файл с устройства <span className="optional">PDF, изображение или видео, до 50 МБ</span><input className="file-input" name="mediaFile" type="file" accept="application/pdf,image/jpeg,image/png,image/gif,video/mp4,video/webm" /></label><p className="upload-or">или укажите прямую ссылку на файл</p><label>Ссылка на файл<input name="url" type="url" defaultValue={contentValue(content, 'url')} placeholder="https://…" /></label><label>Название<input name="title" defaultValue={contentValue(content, 'title')} /></label><label>Описание<textarea name="description" defaultValue={contentValue(content, 'description')} rows={3} /></label></>
-  if (type === 'LINK') return <><label>Название<input name="title" defaultValue={contentValue(content, 'title')} required /></label><label>Ссылка<input name="url" type="url" defaultValue={contentValue(content, 'url')} required /></label><label>Описание<textarea name="description" defaultValue={contentValue(content, 'description')} rows={3} /></label></>
-  return <><label>Заголовок<input name="title" defaultValue={contentValue(content, 'title')} required /></label><label>Текст предупреждения<textarea name="text" defaultValue={contentValue(content, 'text')} rows={4} required /></label><label>Вид<select name="variant" defaultValue={contentValue(content, 'variant') || 'INFO'}><option value="INFO">Информация</option><option value="WARNING">Предупреждение</option><option value="SUCCESS">Подсказка</option></select></label></>
+function BlockFields({ type, values, update }: { type: BlockType; values: DraftValues; update: (patch: DraftValues) => void }) {
+  const [preview, setPreview] = useState(false)
+  const v = (name: string) => fieldValue(values, name)
+  if (type === 'TEXT') return <><label>Формат<select name="format" value={v('format')} {...editable}><option value="PLAIN">Обычный текст</option><option value="MARKDOWN">Текст с разметкой</option></select></label><label>Текст<textarea name="text" value={v('text')} {...editable} rows={12} required /></label>{v('format') === 'MARKDOWN' && <p className="editor-hint">Поддерживаются # заголовки (до трёх уровней), **жирный**, *курсив*, `код`, списки с «-» и «1.», цитаты с «&gt;» и код между строками из трёх обратных кавычек.</p>}<button type="button" className="secondary-button" onClick={() => setPreview(!preview)}>{preview ? 'Скрыть предпросмотр' : 'Предпросмотр текста'}</button>{preview && <div className="text-editor-preview"><LessonText text={v('text')} formatted={v('format') === 'MARKDOWN'} /></div>}</>
+  if (type === 'CODE') return <><label>Пример кода<textarea className="code-input" name="code" value={v('code')} {...editable} spellCheck={false} rows={12} required /></label><label>Язык<input name="language" value={v('language')} {...editable} placeholder="Java, SQL, JavaScript…" /></label><p className="editor-hint">Этот блок показывает готовый пример. Для проверки решений выберите «Задание или тест» → «Практика с кодом».</p></>
+  if (type === 'TEST') return <>
+    <label>Тип задания<select name="taskType" value={v('taskType')} {...editable}>
+      <option value="SINGLE_CHOICE_TEST">Тест с одним правильным ответом</option>
+      <option value="SHORT_TEXT">Короткий текстовый ответ</option>
+      <option value="METHOD">Практика с кодом</option>
+    </select></label>
+    {v('taskType') === 'METHOD' ? <PracticeFields values={values} update={update} /> : <>
+      <label>Вопрос<textarea name="question" value={v('question')} {...editable} rows={3} required /></label>
+      {v('taskType') === 'SINGLE_CHOICE_TEST' && <label>Варианты ответа <span className="optional">по одному в строке, минимум два разных</span><textarea name="options" value={v('options')} {...editable} rows={4} required /></label>}
+      <label>Правильный ответ <span className="optional">доступен только редакторам курса</span><input name="correctAnswer" value={v('correctAnswer')} {...editable} required /></label>
+    </>}
+  </>
+  if (type === 'IMAGE' || type === 'VIDEO' || type === 'FILE') {
+    const accept = type === 'IMAGE' ? 'image/jpeg,image/png,image/gif' : type === 'VIDEO' ? 'video/mp4,video/webm' : 'application/pdf,image/jpeg,image/png,image/gif,video/mp4,video/webm'
+    return <><label>{type === 'IMAGE' ? 'Изображение' : type === 'VIDEO' ? 'Видео' : 'Файл'} с устройства <span className="optional">до 50 МБ</span><input key={type} name="mediaFile" type="file" accept={accept} /></label><p className="upload-or">или укажите ссылку</p><label>Ссылка<input name="url" type={v('url').startsWith('/api/v1/files/') ? 'text' : 'url'} value={v('url')} {...editable} placeholder="https://…" /></label>{type === 'IMAGE' ? <label>Альтернативный текст<input name="alt" value={v('alt')} {...editable} /></label> : <label>Название<input name="title" value={v('title')} {...editable} /></label>}{type === 'FILE' && <label>Описание<textarea name="description" value={v('description')} {...editable} rows={3} /></label>}</>
+  }
+  if (type === 'LINK') return <><label>Ссылка<input name="url" type="url" value={v('url')} {...editable} required /></label><label>Название<input name="title" value={v('title')} {...editable} required /></label><label>Описание<textarea name="description" value={v('description')} {...editable} rows={3} /></label></>
+  return <><label>Заголовок<input name="title" value={v('title')} {...editable} required /></label><label>Текст<textarea name="text" value={v('text')} {...editable} rows={5} required /></label><label>Тип сообщения<select name="variant" value={v('variant')} {...editable}><option value="INFO">Информация</option><option value="WARNING">Предупреждение</option><option value="SUCCESS">Совет</option></select></label></>
 }
 
-function LessonDialog({ lesson, nextOrderIndex, loading, onClose, onSubmit }: { lesson: Lesson | null; nextOrderIndex: number; loading: boolean; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
-  return <div className="modal-backdrop" role="presentation" onMouseDown={onClose}><section className="create-dialog compact-dialog" role="dialog" aria-modal="true" aria-labelledby="lesson-dialog-title" onMouseDown={(event) => event.stopPropagation()}><button className="close-modal" onClick={onClose} aria-label="Закрыть">×</button><div className="wizard-head"><span className="dialog-icon">▤</span><div><p>{lesson ? 'РЕДАКТИРОВАНИЕ УРОКА' : 'НОВЫЙ УРОК'}</p><h2 id="lesson-dialog-title">{lesson ? 'Настройте урок' : 'Добавьте первый шаг'}</h2></div></div><form className="course-form" onSubmit={onSubmit}><label>Название урока<input name="title" defaultValue={lesson?.title ?? ''} placeholder="Например, Переменные и типы данных" maxLength={255} required autoFocus /></label><label>Описание<textarea name="description" defaultValue={lesson?.description ?? ''} placeholder="Кратко объясните, что изучит студент" rows={4} /></label><label>Порядок в курсе<input name="orderIndex" type="number" min="1" defaultValue={lesson?.orderIndex ?? nextOrderIndex} required /></label>{lesson && <label className="publish-choice"><input name="isPublished" type="checkbox" defaultChecked={lesson.isPublished} /><span><strong>Опубликовать урок</strong><small>Студенты с доступом к курсу смогут открыть этот урок.</small></span></label>}<div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>Отмена</button><button className="primary-button" disabled={loading}>{loading ? 'Сохраняем…' : lesson ? 'Сохранить урок' : 'Добавить урок'}</button></div></form></section></div>
+function LessonDialog({ draftKey, lesson, nextOrderIndex, loading, onClose, onSubmit }: { draftKey: string; lesson: Lesson | null; nextOrderIndex: number; loading: boolean; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => Promise<boolean> }) {
+  return <EditorDialog draftKey={draftKey} initialValues={{ title: lesson?.title ?? '', description: lesson?.description ?? '', orderIndex: String(lesson?.orderIndex ?? nextOrderIndex), isPublished: lesson?.isPublished ?? false }} title={lesson ? 'Измените урок' : 'Добавьте урок'} eyebrow="СТРУКТУРА КУРСА" icon="▤" loading={loading} onClose={onClose} onSubmit={onSubmit} submitLabel={lesson ? 'Сохранить урок' : 'Добавить урок'}>
+    {(values) => <><label>Название урока<input name="title" value={fieldValue(values, 'title')} {...editable} maxLength={255} required autoFocus /></label><label>Описание<textarea name="description" value={fieldValue(values, 'description')} {...editable} rows={4} /></label><label>Порядок в курсе<input name="orderIndex" type="number" min="1" value={fieldValue(values, 'orderIndex')} {...editable} required /></label>{lesson && <label className="publish-choice"><input name="isPublished" type="checkbox" checked={Boolean(values.isPublished)} {...editable} /><span><strong>Опубликовать урок</strong><small>Студенты с доступом к опубликованному курсу смогут открыть этот урок.</small></span></label>}</>}
+  </EditorDialog>
 }
 
-function CourseSettingsDialog({ course, loading, onClose, onSubmit }: { course: Course; loading: boolean; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
-  return <div className="modal-backdrop" role="presentation" onMouseDown={onClose}><section className="create-dialog" role="dialog" aria-modal="true" aria-labelledby="course-dialog-title" onMouseDown={(event) => event.stopPropagation()}><button className="close-modal" onClick={onClose} aria-label="Закрыть">×</button><div className="wizard-head"><span className="dialog-icon">⚙</span><div><p>НАСТРОЙКИ КУРСА</p><h2 id="course-dialog-title">Сведения о курсе</h2></div></div><form className="course-form" onSubmit={onSubmit}><label>Название курса<input name="title" defaultValue={course.title} maxLength={255} required autoFocus /></label><label>Краткое описание<textarea name="description" defaultValue={course.description ?? ''} maxLength={2000} rows={4} /></label><div className="form-row"><label>Дисциплина<input name="discipline" defaultValue={course.discipline ?? ''} maxLength={100} /></label><label>Обложка<input name="coverUrl" type="url" defaultValue={course.coverUrl ?? ''} placeholder="https://…" /></label></div><fieldset><legend>Доступ к курсу</legend><label className="choice"><input type="radio" name="visibility" value="PUBLIC" defaultChecked={course.visibility === 'PUBLIC'} /><span><strong>Публичный</strong><small>Доступен пользователям платформы после публикации</small></span></label><label className="choice"><input type="radio" name="visibility" value="PRIVATE" defaultChecked={course.visibility === 'PRIVATE'} /><span><strong>Приватный</strong><small>Доступен только приглашённым студентам</small></span></label></fieldset><div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>Отмена</button><button className="primary-button" disabled={loading}>{loading ? 'Сохраняем…' : 'Сохранить изменения'}</button></div></form></section></div>
+function CourseSettingsDialog({ draftKey, course, loading, onClose, onSubmit }: { draftKey: string; course: Course; loading: boolean; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => Promise<boolean> }) {
+  return <EditorDialog draftKey={draftKey} initialValues={{ title: course.title, description: course.description ?? '', discipline: course.discipline ?? '', coverUrl: course.coverUrl ?? '', visibility: course.visibility }} title="Сведения о курсе" eyebrow="НАСТРОЙКИ КУРСА" icon="⚙" loading={loading} onClose={onClose} onSubmit={onSubmit} submitLabel="Сохранить изменения">
+    {(values) => <><label>Название курса<input name="title" value={fieldValue(values, 'title')} {...editable} maxLength={255} required autoFocus /></label><label>Краткое описание<textarea name="description" value={fieldValue(values, 'description')} {...editable} maxLength={2000} rows={4} /></label><div className="form-row"><label>Дисциплина<input name="discipline" value={fieldValue(values, 'discipline')} {...editable} maxLength={100} /></label><label>Обложка<input name="coverUrl" type="url" value={fieldValue(values, 'coverUrl')} {...editable} placeholder="https://…" /></label></div><fieldset><legend>Доступ к курсу</legend>{(['PUBLIC', 'PRIVATE'] as const).map((visibility) => <label className="choice" key={visibility}><input type="radio" name="visibility" value={visibility} checked={values.visibility === visibility} {...editable} /><span><strong>{visibility === 'PUBLIC' ? 'Публичный' : 'Приватный'}</strong><small>{visibility === 'PUBLIC' ? 'Доступен после публикации' : 'Доступен приглашённым студентам'}</small></span></label>)}</fieldset></>}
+  </EditorDialog>
 }
 
 function CourseCard({ course, metrics, accent, onOpen }: { course: Course; metrics?: CourseMetrics[number]; accent: number; onOpen: () => void }) {

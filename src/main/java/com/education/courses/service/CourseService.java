@@ -146,6 +146,10 @@ public class CourseService {
             throw new BusinessException("ACCESS_DENIED", "Доступ к курсу запрещён");
         }
 
+        if (taskRepository.existsByLesson_Course_IdAndTaskType(id, com.education.tasks.entity.TaskType.METHOD)) {
+            courseAccessService.checkEditAccess(id, userDetails);
+        }
+
         User newAuthor = userRepository.findById(userDetails.getId())
                 .orElseThrow(() -> new BusinessException("USER_NOT_FOUND", "Пользователь не найден"));
 
@@ -177,7 +181,7 @@ public class CourseService {
                 taskRepository.findByLessonBlockId(sourceBlock.getId()).ifPresent(task ->
                         taskRepository.save(Task.builder().lesson(lessonCopy).lessonBlock(blockCopy)
                                 .taskType(task.getTaskType()).conditionText(task.getConditionText())
-                                .correctAnswer(task.getCorrectAnswer())
+                                .practice(task.getPractice()).correctAnswer(task.getCorrectAnswer())
                                 .options(new ArrayList<>(task.getOptions())).build()));
             }
             for (Task task : taskRepository.findByLessonIdOrderByCreatedAtAsc(sourceLesson.getId())) {
@@ -190,7 +194,7 @@ public class CourseService {
                         .build());
                 taskRepository.save(Task.builder().lesson(lessonCopy).lessonBlock(blockCopy)
                         .taskType(task.getTaskType()).conditionText(task.getConditionText())
-                        .correctAnswer(task.getCorrectAnswer()).options(new ArrayList<>(options)).build());
+                        .practice(task.getPractice()).correctAnswer(task.getCorrectAnswer()).options(new ArrayList<>(options)).build());
             }
         }
         return mapToResponse(copy);

@@ -87,7 +87,7 @@ class TaskServiceTest {
 
         TaskAttemptRequest request = new TaskAttemptRequest("spring boot");
 
-        when(taskRepository.findById(1L)).thenReturn(Optional.of(task));
+        when(taskRepository.findForUpdateById(1L)).thenReturn(Optional.of(task));
         when(userRepository.findById(2L)).thenReturn(Optional.of(student));
 
         var response = taskService.submitAttempt(1L, request, studentDetails);

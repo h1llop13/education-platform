@@ -1,6 +1,7 @@
 package com.education.tasks.dto;
 
 import com.education.tasks.entity.TaskType;
+import com.education.tasks.practice.Practice;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -12,6 +13,7 @@ public record TaskResponse(
         TaskType taskType,
         String conditionText,
         List<String> options,
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+        Practice.PublicView practice
 ) {
 }

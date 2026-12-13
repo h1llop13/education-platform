@@ -48,6 +48,9 @@ public class CourseAccessService {
     }
 
     public void checkEditAccess(Long courseId, CustomUserDetails userDetails) {
+        if (!"TEACHER".equals(userDetails.getRole()) && !"ADMIN".equals(userDetails.getRole())) {
+            throw new BusinessException("ACCESS_DENIED", "Редактирование доступно преподавателям и администраторам");
+        }
         Course course = courseRepository.findById(courseId)
                 .orElseThrow(() -> new BusinessException("COURSE_NOT_FOUND", "Курс не найден"));
 

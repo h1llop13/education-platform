@@ -20,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.ArrayList;
 
 // ... (импорты остаются теми же)
 
@@ -44,11 +45,14 @@ public class LessonService {
                 .course(course)
                 .title(request.getTitle())
                 .description(request.getDescription())
-                .orderIndex(request.getOrderIndex())
+                .orderIndex(0)
                 .isPublished(false)
                 .build();
 
-        return mapToResponse(lessonRepository.save(lesson), userDetails);
+        List<Lesson> lessons = new ArrayList<>(lessonRepository.findByCourseIdOrderByOrderIndexAsc(courseId));
+        lessons.add(position(request.getOrderIndex(), lessons.size() + 1) - 1, lesson);
+        resequence(lessons);
+        return mapToResponse(lesson, userDetails);
     }
 
     @Transactional(readOnly = true)
@@ -87,12 +91,15 @@ public class LessonService {
 
         lesson.setTitle(request.getTitle());
         lesson.setDescription(request.getDescription());
-        lesson.setOrderIndex(request.getOrderIndex());
         if (request.getIsPublished() != null) {
             lesson.setIsPublished(request.getIsPublished());
         }
-
-        return mapToResponse(lessonRepository.save(lesson), userDetails);
+        List<Lesson> lessons = new ArrayList<>(lessonRepository.findByCourseIdOrderByOrderIndexAsc(lesson.getCourse().getId()));
+        lessons.removeIf(item -> item.getId().equals(lessonId));
+        Integer requested = request.getOrderIndex() == null ? lesson.getOrderIndex() : request.getOrderIndex();
+        lessons.add(position(requested, lessons.size() + 1) - 1, lesson);
+        resequence(lessons);
+        return mapToResponse(lesson, userDetails);
     }
 
     @Transactional
@@ -107,12 +114,30 @@ public class LessonService {
             throw new BusinessException("LESSON_HAS_HISTORY", "Нельзя удалить урок с историей обучения");
         }
         lessonRepository.delete(lesson);
+        lessonRepository.flush();
+        List<Lesson> remaining = new ArrayList<>(lessonRepository.findByCourseIdOrderByOrderIndexAsc(lesson.getCourse().getId()));
+        remaining.removeIf(item -> item.getId().equals(lessonId));
+        resequence(remaining);
+    }
+
+    private int position(Integer requested, int maximum) {
+        return requested == null ? maximum : Math.max(1, Math.min(requested, maximum));
+    }
+
+    private void resequence(List<Lesson> lessons) {
+        List<Lesson> persisted = lessons.stream().filter(lesson -> lesson.getId() != null).toList();
+        persisted.forEach(lesson -> lesson.setOrderIndex(-Math.toIntExact(lesson.getId())));
+        lessonRepository.saveAll(persisted);
+        lessonRepository.flush();
+        lessons.stream().filter(lesson -> lesson.getId() == null).forEach(lessonRepository::save);
+        lessonRepository.flush();
+        for (int i = 0; i < lessons.size(); i++) lessons.get(i).setOrderIndex(i + 1);
+        lessonRepository.saveAll(lessons);
+        lessonRepository.flush();
     }
 
     private void checkCourseOwnership(Course course, CustomUserDetails userDetails) {
-        if (!isCourseAuthorOrAdmin(course, userDetails)) {
-            throw new BusinessException("FORBIDDEN", "У вас нет прав на изменение этого курса");
-        }
+        courseAccessService.checkEditAccess(course.getId(), userDetails);
     }
 
     private boolean isCourseAuthorOrAdmin(Course course, CustomUserDetails userDetails) {

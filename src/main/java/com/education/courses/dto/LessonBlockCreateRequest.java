@@ -1,6 +1,8 @@
 package com.education.courses.dto;
 
 import com.education.courses.entity.BlockType;
+import com.education.tasks.dto.TaskDefinitionRequest;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import lombok.AllArgsConstructor;
@@ -25,4 +27,7 @@ public class LessonBlockCreateRequest {
     @NotNull(message = "Порядковый номер обязателен")
     @Positive(message = "Порядковый номер должен быть положительным")
     private Integer orderIndex;
+
+    @Valid
+    private TaskDefinitionRequest task;
 }

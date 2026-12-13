@@ -13,6 +13,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
@@ -53,7 +54,7 @@ class JwtAuthenticationFilterTest {
         when(jwtService.extractEmail(token)).thenReturn(disabledUser.getUsername());
         when(userDetailsService.loadUserByUsername(disabledUser.getUsername())).thenReturn(disabledUser);
 
-        new JwtAuthenticationFilter(jwtService, userDetailsService).doFilter(
+        new JwtAuthenticationFilter(jwtService, userDetailsService, new RequestAttributeSecurityContextRepository()).doFilter(
                 request,
                 response,
                 filterChain

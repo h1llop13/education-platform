@@ -12,6 +12,9 @@ import com.education.progress.entity.LessonProgress;
 import com.education.progress.repository.LessonProgressRepository;
 import com.education.tasks.repository.TaskAttemptRepository;
 import com.education.tasks.repository.TaskRepository;
+import com.education.tasks.entity.Task;
+import com.education.tasks.entity.AttemptStatus;
+import com.education.tasks.practice.Practice;
 import com.education.users.entity.Role;
 import com.education.users.entity.User;
 import com.education.users.repository.UserRepository;
@@ -53,6 +56,23 @@ class ProgressServiceTest {
     void setUp() {
         student = User.builder().id(2L).role(Role.STUDENT).build();
         studentDetails = new CustomUserDetails(student);
+    }
+
+    @Test
+    void requiredPracticeMustBeAcceptedEvenIfAnotherTaskWasAttempted() {
+        var lesson = Lesson.builder().id(100L).course(Course.builder().id(10L).build()).isPublished(true).build();
+        var task = Task.builder().id(7L).practice(new Practice(Practice.Language.JAVA, "solve", List.of(), List.of(), true)).build();
+        when(lessonRepository.findById(100L)).thenReturn(Optional.of(lesson));
+        when(taskRepository.countByLessonId(100L)).thenReturn(2L);
+        when(taskRepository.findByLessonIdOrderByCreatedAtAsc(100L)).thenReturn(List.of(task, new Task()));
+        assertThatThrownBy(() -> progressService.completeLesson(100L, studentDetails))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("обязательные задания");
+        verify(lessonProgressRepository, never()).save(any());
+        when(taskAttemptRepository.existsByTask_IdAndUser_IdAndStatus(7L, 2L, AttemptStatus.CORRECT)).thenReturn(true);
+        when(taskAttemptRepository.existsByTask_Lesson_IdAndUser_Id(100L, 2L)).thenReturn(true);
+        when(userRepository.findById(2L)).thenReturn(Optional.of(student));
+        progressService.completeLesson(100L, studentDetails);
+        verify(lessonProgressRepository).save(argThat(progress -> progress.getIsCompleted()));
     }
 
     @Test

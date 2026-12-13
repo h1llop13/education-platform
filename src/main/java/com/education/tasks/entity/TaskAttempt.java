@@ -30,6 +30,9 @@ public class TaskAttempt {
     @Column(name = "student_answer", columnDefinition = "TEXT", nullable = false)
     private String studentAnswer;
 
+    @Column(name = "code_verdict", length = 32)
+    private String codeVerdict;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private AttemptStatus status;

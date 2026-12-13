@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -42,6 +43,14 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(response);
     }
 
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, Object>> handleUnreadableRequest(HttpMessageNotReadableException ex) {
+        return ResponseEntity.badRequest().body(Map.of(
+                "code", "VALIDATION_ERROR",
+                "message", "Некорректный формат данных или неизвестный тип блока/задания",
+                "timestamp", LocalDateTime.now()));
+    }
+
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<Map<String, Object>> handleMethodNotSupported(HttpRequestMethodNotSupportedException ex) {
         Map<String, Object> response = new HashMap<>();
@@ -72,6 +81,9 @@ public class GlobalExceptionHandler {
     }
 
     private HttpStatus statusFor(String errorCode) {
+        if ("RUNNER_UNAVAILABLE".equals(errorCode)) return HttpStatus.SERVICE_UNAVAILABLE;
+        if ("RUNNER_BUSY".equals(errorCode)) return HttpStatus.TOO_MANY_REQUESTS;
+        if ("TASK_CHANGED".equals(errorCode)) return HttpStatus.CONFLICT;
         if (errorCode.endsWith("_NOT_FOUND")) {
             return HttpStatus.NOT_FOUND;
         }

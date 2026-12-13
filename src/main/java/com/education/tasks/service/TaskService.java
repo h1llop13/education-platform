@@ -11,6 +11,8 @@ import com.education.tasks.dto.TaskAttemptRequest;
 import com.education.tasks.dto.TaskAttemptResponse;
 import com.education.tasks.dto.TaskCreateRequest;
 import com.education.tasks.dto.TaskResponse;
+import com.education.tasks.dto.TaskDefinitionRequest;
+import com.education.tasks.dto.TaskEditorResponse;
 import com.education.tasks.entity.AttemptStatus;
 import com.education.tasks.entity.Task;
 import com.education.tasks.entity.TaskAttempt;
@@ -26,6 +28,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.HashSet;
 
 @Service
 @RequiredArgsConstructor
@@ -53,16 +57,64 @@ public class TaskService {
             throw new BusinessException("INVALID_TASK_BLOCK", "Задание можно добавить только к тестовому блоку этого урока");
         }
 
-        List<String> options = validateAndNormalizeOptions(request);
-        Task task = taskRepository.findByLessonBlockId(lessonBlock.getId()).orElseGet(Task::new);
-        task.setLesson(lesson);
-        task.setLessonBlock(lessonBlock);
+        return saveBlockTask(lessonBlock, new TaskDefinitionRequest(request.taskType(), request.conditionText(),
+                request.correctAnswer(), request.options()));
+    }
+
+    @Transactional(readOnly = true)
+    public TaskEditorResponse getTaskForEditor(Long blockId, CustomUserDetails userDetails) {
+        LessonBlock block = lessonBlockRepository.findById(blockId)
+                .orElseThrow(() -> new BusinessException("BLOCK_NOT_FOUND", "Блок не найден"));
+        courseAccessService.checkEditAccess(block.getLesson().getCourse().getId(), userDetails);
+        if (block.getBlockType() != BlockType.TEST) {
+            throw new BusinessException("INVALID_TASK_BLOCK", "У этого блока нет задания");
+        }
+        return taskRepository.findByLessonBlockId(blockId)
+                .map(task -> new TaskEditorResponse(task.getTaskType(), task.getConditionText(),
+                        task.getCorrectAnswer(), task.getOptions(),
+                        taskAttemptRepository.existsByTask_LessonBlock_Id(blockId), task.getPractice()))
+                .orElse(null);
+    }
+
+    /** Called only after the caller has checked edit access to the block's course. */
+    @Transactional
+    public TaskResponse saveBlockTask(LessonBlock block, TaskDefinitionRequest request) {
+        if (block.getBlockType() != BlockType.TEST) {
+            throw new BusinessException("INVALID_TASK_BLOCK", "Задание можно добавить только к тестовому блоку");
+        }
+        if (request == null || request.taskType() == null || request.conditionText() == null
+                || request.conditionText().isBlank() || !request.isDefinitionValid()) {
+            throw new BusinessException("INVALID_TASK", "Укажите тип задания, вопрос и правильный ответ");
+        }
+        if (request.practice() != null) request.practice().validateCases();
+        String answer = request.correctAnswer() == null ? null : request.correctAnswer().trim();
+        List<String> options = request.practice() != null ? List.of() : validateAndNormalizeOptions(request);
+        Task task = taskRepository.findForUpdateByLessonBlockId(block.getId()).orElseGet(Task::new);
+        boolean changed = task.getId() != null && (task.getTaskType() != request.taskType()
+                || !task.getConditionText().equals(request.conditionText().trim())
+                || !java.util.Objects.equals(task.getCorrectAnswer(), answer)
+                || !java.util.Objects.equals(task.getPractice(), request.practice())
+                || !task.getOptions().equals(options));
+        if (changed && taskAttemptRepository.existsByTask_LessonBlock_Id(block.getId())) {
+            throw new BusinessException("TASK_HAS_HISTORY",
+                    "У задания есть попытки. Создайте новый блок, чтобы сохранить историю проверки");
+        }
+        task.setLesson(block.getLesson());
+        task.setLessonBlock(block);
         task.setTaskType(request.taskType());
         task.setConditionText(request.conditionText().trim());
-        task.setCorrectAnswer(request.correctAnswer().trim());
+        task.setCorrectAnswer(answer);
+        task.setPractice(request.practice());
         task.setOptions(options);
+        Task saved = taskRepository.save(task);
+        // Both the legacy task endpoint and the block editor keep the public representation in sync.
+        block.setContent(publicContent(saved));
+        return mapToResponse(saved);
+    }
 
-        return mapToResponse(taskRepository.save(task));
+    public Map<String, Object> publicContent(Task task) {
+        return Map.of("question", task.getConditionText(), "taskType", task.getTaskType().name(),
+                "options", task.getOptions());
     }
 
     @Transactional(readOnly = true)
@@ -87,7 +139,7 @@ public class TaskService {
         if (!"STUDENT".equals(userDetails.getRole())) {
             throw new BusinessException("FORBIDDEN", "Только студенты могут отправлять ответы на задания");
         }
-        Task task = taskRepository.findById(taskId)
+        Task task = taskRepository.findForUpdateById(taskId)
                 .orElseThrow(() -> new BusinessException("TASK_NOT_FOUND", "Задание не найдено"));
 
         courseAccessService.checkAccess(task.getLesson().getCourse().getId(), userDetails);
@@ -112,13 +164,13 @@ public class TaskService {
     }
 
     private AttemptStatus checkAnswer(Task task, String studentAnswer) {
+        if (task.getTaskType() == TaskType.METHOD) {
+            throw new BusinessException("METHOD_REQUIRED", "Отправьте решение через редактор кода");
+        }
         String normalizedStudent = normalizeAnswer(studentAnswer);
         String normalizedCorrect = normalizeAnswer(task.getCorrectAnswer());
 
-        return switch (task.getTaskType()) {
-            case SINGLE_CHOICE_TEST, SHORT_TEXT ->
-                    normalizedStudent.equals(normalizedCorrect) ? AttemptStatus.CORRECT : AttemptStatus.INCORRECT;
-        };
+        return normalizedStudent.equals(normalizedCorrect) ? AttemptStatus.CORRECT : AttemptStatus.INCORRECT;
     }
 
     private TaskResponse mapToResponse(Task task) {
@@ -129,11 +181,15 @@ public class TaskService {
                 task.getTaskType(),
                 task.getConditionText(),
                 task.getOptions(),
-                task.getCreatedAt()
+                task.getCreatedAt(),
+                task.getPractice() == null ? null : task.getPractice().publicView()
         );
     }
 
-    private List<String> validateAndNormalizeOptions(TaskCreateRequest request) {
+    private List<String> validateAndNormalizeOptions(TaskDefinitionRequest request) {
+        if (request.options() != null && request.options().stream().anyMatch(option -> option == null || option.isBlank())) {
+            throw new BusinessException("INVALID_TASK_OPTIONS", "Варианты ответа не должны быть пустыми");
+        }
         List<String> options = request.options() == null ? List.of() : request.options().stream()
                 .map(String::trim)
                 .filter(option -> !option.isEmpty())
@@ -143,6 +199,10 @@ public class TaskService {
             if (options.size() < 2) {
                 throw new BusinessException("INVALID_TASK_OPTIONS", "Для теста с выбором нужно минимум два варианта ответа");
             }
+            List<String> normalizedOptions = options.stream().map(this::normalizeAnswer).toList();
+            if (new HashSet<>(normalizedOptions).size() != options.size()) {
+                throw new BusinessException("INVALID_TASK_OPTIONS", "Варианты ответа должны отличаться друг от друга");
+            }
             boolean containsCorrectAnswer = options.stream()
                     .map(this::normalizeAnswer)
                     .anyMatch(option -> option.equals(normalizeAnswer(request.correctAnswer())));
@@ -150,7 +210,7 @@ public class TaskService {
                 throw new BusinessException("INVALID_TASK_OPTIONS", "Правильный ответ должен совпадать с одним из вариантов");
             }
         }
-        return options;
+        return request.taskType() == TaskType.SHORT_TEXT ? List.of() : options;
     }
 
     private String normalizeAnswer(String answer) {

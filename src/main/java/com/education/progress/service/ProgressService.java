@@ -53,8 +53,16 @@ public class ProgressService {
         // ТЗ: Нельзя завершить урок "задним числом" без попытки, если в нем есть задания
         long taskCount = taskRepository.countByLessonId(lessonId);
         if (taskCount > 0) {
+            var tasks = taskRepository.findByLessonIdOrderByCreatedAtAsc(lessonId);
+            for (var task : tasks) {
+                if (task.getPractice() != null && task.getPractice().required()
+                        && !taskAttemptRepository.existsByTask_IdAndUser_IdAndStatus(task.getId(), userDetails.getId(),
+                                com.education.tasks.entity.AttemptStatus.CORRECT)) {
+                    throw new BusinessException("PRACTICE_REQUIRED", "Сначала решите обязательные задания с кодом");
+                }
+            }
             boolean hasAttempt = taskAttemptRepository.existsByTask_Lesson_IdAndUser_Id(lessonId, userDetails.getId());
-            if (!hasAttempt) {
+            if (!hasAttempt && (tasks.isEmpty() || tasks.stream().anyMatch(task -> task.getPractice() == null))) {
                 throw new BusinessException("FORBIDDEN", "Невозможно завершить урок: необходимо выполнить хотя бы одно задание");
             }
         }

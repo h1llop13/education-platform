@@ -114,7 +114,10 @@ class LessonServiceTest {
                 .orderIndex(1)
                 .build();
 
+
         when(courseRepository.findById(100L)).thenReturn(Optional.of(course));
+        doThrow(new BusinessException("FORBIDDEN", "У вас нет прав на изменение этого курса"))
+                .when(courseAccessService).checkEditAccess(100L, studentDetails);
 
         assertThatThrownBy(() -> lessonService.createLesson(100L, request, studentDetails))
                 .isInstanceOf(BusinessException.class)
@@ -140,12 +143,13 @@ class LessonServiceTest {
                 .build();
 
         when(lessonRepository.findById(200L)).thenReturn(Optional.of(lesson));
-        when(lessonRepository.save(any(Lesson.class))).thenReturn(lesson);
+        when(lessonRepository.findByCourseIdOrderByOrderIndexAsc(100L)).thenReturn(List.of(lesson));
 
         LessonResponse response = lessonService.updateLesson(200L, request, teacherDetails);
 
         assertThat(response).isNotNull();
-        verify(lessonRepository, times(1)).save(lesson);
+        assertThat(response.getTitle()).isEqualTo("New Title");
+        assertThat(response.getOrderIndex()).isEqualTo(1);
     }
 
     @Test
@@ -157,6 +161,9 @@ class LessonServiceTest {
                 .build();
 
         when(lessonRepository.findById(200L)).thenReturn(Optional.of(lesson));
+
+        doThrow(new BusinessException("FORBIDDEN", "У вас нет прав на изменение этого курса"))
+                .when(courseAccessService).checkEditAccess(100L, studentDetails);
 
         assertThatThrownBy(() -> lessonService.deleteLesson(200L, studentDetails))
                 .isInstanceOf(BusinessException.class)
